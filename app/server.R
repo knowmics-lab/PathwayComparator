@@ -8,25 +8,11 @@ function(input, output, session) {
   })
   outputOptions(output, "hasFiles", suspendWhenHidden = FALSE)
   
-  # TRUE solo dopo che almeno un file e' stato caricato ed elaborato con
-  # successo - controlla la visibilita' del wizard di ricerca.
   output$compared <- reactive({ rv$compared })
   outputOptions(output, "compared", suspendWhenHidden = FALSE)
   
   is.empty <- function(x) is.null(x) || length(x) == 0
   
-  # Mostra/nasconde l'indicatore di attesa in ENTRAMBE le schede durante
-  # un caricamento/eliminazione file. Usa shinyjs::show/hide (esecuzione
-  # JS IMMEDIATA lato client) invece di un reactiveValues + conditionalPanel:
-  # un valore reattivo che passa da TRUE a FALSE all'INTERNO dello stesso
-  # ciclo reattivo (come accade qui, dato che l'intero
-  # caricamento/eliminazione avviene in un solo observeEvent sincrono) non
-  # produce MAI un cambiamento osservabile lato client - Shiny raggruppa
-  # tutti i cambiamenti di un reactiveValues e invia al browser solo lo
-  # stato FINALE del ciclo, mai gli stati intermedi. shinyjs::show/hide,
-  # al contrario, invia il comando al client nel momento stesso in cui
-  # viene chiamato (stesso meccanismo gia' usato con successo altrove in
-  # questa app per "Updating visualization...").
   start.loading <- function() {
     shinyjs::hide("nodeComparisonContent")
     shinyjs::hide("networkViewContent")
@@ -42,17 +28,6 @@ function(input, output, session) {
     }
   }
   
-  # Normalizza un campo arrivato da input$wizardSelection o
-  # input$wizard_request_step2 (inviati dal widget JS) in un vero vettore
-  # di caratteri, qualunque sia la forma con cui Shiny lo ha deserializzato
-  # (un array JSON puo' arrivare come vettore o come lista a seconda del
-  # percorso di codice interno di Shiny - un test isolato su
-  # shiny:::safeFromJSON non si e' rivelato un indicatore affidabile del
-  # comportamento REALE di input$xxx, come confermato da un errore
-  # riscontrato in produzione: strsplit() falliva perche' il campo non
-  # era di tipo character). Meglio normalizzare una volta sola qui, al
-  # confine tra i dati del widget e il resto del codice R, che sperare che
-  # ogni funzione a valle gestisca correttamente ogni possibile forma.
   to.char.vec <- function(x) {
     if(is.null(x)) return(NULL)
     x <- unlist(x, use.names = FALSE)
@@ -60,9 +35,6 @@ function(input, output, session) {
     as.character(x)
   }
   
-  # TRUE quando il wizard ha inviato una selezione completa - controlla la
-  # visibilita' dei parametri di visualizzazione (Layer, Show ...), che
-  # devono comparire insieme al grafico, non subito dopo il caricamento.
   output$readyToPlot <- reactive({ !is.null(input$wizardSelection) })
   outputOptions(output, "readyToPlot", suspendWhenHidden = FALSE)
   
@@ -78,9 +50,6 @@ function(input, output, session) {
     inputs
   }
   
-  # Traduce le checkbox "Show compounds/drugs/miRNAs" (di default tutte NON
-  # selezionate, quindi tutto nascosto) nel formato "Hide ..." atteso da
-  # apply.hide.filters() in PathwaysFunctions.R.
   resolve.hide.elements <- function(show.elements) {
     hide <- c()
     if(!("Show compounds" %in% show.elements)) hide <- c(hide, "Hide chemical entities")
@@ -89,16 +58,6 @@ function(input, output, session) {
     hide
   }
   
-  #---------------------------------------------------------------------
-  # Conversione delle scelte R (vettori con nome, o liste per network) nel
-  # formato JSON-friendly [{value,label}, ...] atteso dal widget JS
-  # (www/wizard.js).
-  #---------------------------------------------------------------------
-  
-  # Per le PATHWAY: value = nome completo, label = nome abbreviato se
-  # troppo lungo. Ri-tronchiamo qui direttamente sul valore (non ci
-  # affidiamo ai nomi eventualmente persi da funzioni come intersect()),
-  # dato che per le pathway value e label derivano dalla STESSA stringa.
   pathways.to.js.choices <- function(pathway.names) {
     if(is.null(pathway.names) || length(pathway.names) == 0) return(list())
     pathway.names <- unname(pathway.names)
@@ -106,54 +65,17 @@ function(input, output, session) {
     lapply(seq_along(pathway.names), function(i) list(value = pathway.names[i], label = labels[i]))
   }
   
-  # Per i NODI: get.list.selectable.nodes()/filter.selectable.nodes()
-  # restituiscono gia' una lista (una per network) di vettori con nome
-  # (value = "nodeName\nnetwork\nnode.type", name = etichetta gia'
-  # abbreviata) - qui li appiattiamo in un unico elenco.
-  # Un nodo con lo stesso nome puo' comparire in piu' network (tipicamente
-  # quando piu' file caricati si riferiscono allo stesso organismo, come
-  # piu' condizioni/linee cellulari dello stesso esperimento) - in tal
-  # caso selezionare l'occorrenza da UNO QUALUNQUE di quei network produce
-  # lo stesso risultato finale, dato che l'espansione per ortologhi in
-  # build.pathway.net()/expand.to.ortho.nodes() lavora a livello di
-  # ORGANISMO (cerca il nodeName nei dati dell'organismo di riferimento),
-  # non di singolo file - quindi mostrare la stessa etichetta piu' volte,
-  # una per network, era ridondante e confondeva l'utente (come nella
-  # versione precedente dell'app, un nodo compare una sola volta, senza
-  # specificare il network tra parentesi). La deduplicazione avviene sul
-  # nodeName ESTRATTO dal valore (prima di un'eventuale troncatura per la
-  # lunghezza), non sull'etichetta gia' troncata, per evitare falsi
-  # duplicati se due nomi diversi si troncassero nello stesso identico
-  # modo.
   nodes.to.js.choices <- function(list.options) {
-    result <- list()
-    seen.names <- character(0)
-    for(net in names(list.options)) {
-      opts <- list.options[[net]]
-      if(length(opts) == 0) next
-      labels <- names(opts)
-      for(i in seq_along(opts)) {
-        value.i <- unname(opts[i])
-        node.name <- strsplit(value.i, "\n", fixed = TRUE)[[1]][1]
-        if(node.name %in% seen.names) next
-        seen.names <- c(seen.names, node.name)
-        result[[length(result)+1]] <- list(value = value.i, label = unname(labels[i]))
-      }
-    }
-    result
+    values <- unlist(lapply(list.options, function(opts) unname(opts)), use.names = FALSE)
+    labels <- unlist(lapply(list.options, function(opts) unname(names(opts))), use.names = FALSE)
+    if(length(values) == 0) return(list())
+    node.names <- vapply(strsplit(values, "\n", fixed = TRUE), function(x) x[1], character(1))
+    keep <- !duplicated(node.names)
+    values <- values[keep]
+    labels <- labels[keep]
+    lapply(seq_along(values), function(i) list(value = values[i], label = labels[i]))
   }
   
-  # Invia al widget le scelte "statiche" correnti (tutti i nodi per i
-  # layer selezionati, tutte le pathway comuni) - richiamata al
-  # caricamento/eliminazione file E ogni volta che cambia networkSel
-  # (dato che l'elenco dei nodi dipende da quali layer sono confrontati).
-  # Il parametro "networks" e' esplicito (invece di leggere sempre
-  # input$networkSel) perche' subito dopo updatePickerInput("networkSel",
-  # selected=...) il valore scelto non e' ancora riflesso in
-  # input$networkSel - serve un giro di andata e ritorno col client prima
-  # che lo sia - quindi refresh.search.setup() passa qui direttamente
-  # initial.networks, invece di rischiare di inviare un primo wizard_init
-  # con la lista nodi vuota.
   send.static.choices <- function(networks = input$networkSel) {
     if(!isTRUE(rv$compared) || is.null(rv$list.all.nodes)) {
       session$sendCustomMessage("wizard_init", list(allNodes = list(), allPathways = list()))
@@ -166,10 +88,6 @@ function(input, output, session) {
     ))
   }
   
-  # Ricalcola pathway comuni/nodi selezionabili in base al contenuto
-  # CORRENTE di rv$data.list - richiamata sia dopo un caricamento file
-  # riuscito sia dopo un'eliminazione, cosi' che il wizard compaia/si
-  # aggiorni automaticamente non appena i file cambiano.
   refresh.search.setup <- function() {
     if(length(rv$data.list) == 0) {
       rv$common.pathways <- NULL
@@ -210,22 +128,10 @@ function(input, output, session) {
     send.static.choices(initial.networks)
   }
   
-  # Quando cambia networkSel, i nodi "statici" vanno rimandati al widget
-  # (dipendono da quali layer sono confrontati) - le pathway comuni non
-  # dipendono da networkSel, ma le rimandiamo comunque per semplicita'
-  # (send.static.choices() le include sempre insieme).
   observeEvent(input$networkSel, {
     send.static.choices()
   }, ignoreInit = TRUE)
   
-  #---------------------------------------------------------------------
-  # Risponde alle richieste del widget per le scelte dinamiche del
-  # secondo passo: nodi contenuti in una pathway scelta (ricerca by
-  # Pathway), oppure pathway contenenti i nodi scelti (ricerca by Node -
-  # con la stessa logica di intersezione, non unione, gia' in uso prima:
-  # una pathway compare solo se contiene ALMENO UN nodo sorgente E ALMENO
-  # UN nodo destinazione, quando la modalita' e' "paths").
-  #---------------------------------------------------------------------
   observeEvent(input$wizard_request_step2, {
     req <- input$wizard_request_step2
     if(is.null(req)) return()
@@ -234,16 +140,8 @@ function(input, output, session) {
       opts <- get.list.selectable.nodes(to.char.vec(req$value), input$networkSel, rv$data.list, pathway.list)
       choices <- nodes.to.js.choices(opts)
     } else {
-      if(req$outputType == "neighbors") {
-        genes <- to.char.vec(req$value)
-        pw <- sort(get.list.selectable.pathways(genes, rv$data.list, pathway.list))
-      } else {
-        source.nodes <- to.char.vec(req$value$source)
-        dest.nodes <- to.char.vec(req$value$dest)
-        pathways.with.source <- get.list.selectable.pathways(source.nodes, rv$data.list, pathway.list)
-        pathways.with.dest   <- get.list.selectable.pathways(dest.nodes, rv$data.list, pathway.list)
-        pw <- sort(intersect(pathways.with.source, pathways.with.dest))
-      }
+      genes <- to.char.vec(req$value)
+      pw <- sort(get.list.selectable.pathways(genes, rv$data.list, pathway.list))
       choices <- pathways.to.js.choices(pw)
     }
     
@@ -327,22 +225,18 @@ function(input, output, session) {
     refresh.search.setup()
   })
   
-  #---------------------------------------------------------------------
-  # Selezione finale, ricevuta come UN SOLO evento dal widget quando tutti
-  # i passi del flusso sono stati completati (vedi www/wizard.js).
-  #---------------------------------------------------------------------
   plot.trigger <- reactive({
     sel <- input$wizardSelection
     list(pathways = if(is.null(sel)) NULL else to.char.vec(sel$pathway),
          genes = if(is.null(sel)) NULL else to.char.vec(sel$gene),
-         source.genes = if(is.null(sel)) NULL else to.char.vec(sel$source),
-         dest.genes = if(is.null(sel)) NULL else to.char.vec(sel$dest),
          networks = input$networkSel,
          hide = resolve.hide.elements(input$showElements),
          view.mode = if(is.null(sel)) "neighbors" else sel$outputType,
          max.hops = if(is.null(sel)) 1 else sel$maxHops,
-         max.length = if(!is.null(sel) && isTRUE(sel$limitPathLength)) sel$maxPathLength else Inf,
-         only.perturbed.paths = !is.null(sel) && isTRUE(sel$onlyPerturbedPaths),
+         forward = is.null(sel) || is.null(sel$forward) || isTRUE(sel$forward),
+         backward = is.null(sel) || is.null(sel$backward) || isTRUE(sel$backward),
+         # come nel wizard, se il campo manca vale il default (attivo)
+         only.perturbed = is.null(sel) || is.null(sel$onlyPerturbed) || isTRUE(sel$onlyPerturbed),
          data.list = rv$data.list)
   })
   plot.trigger.d <- debounce(plot.trigger, 400)
@@ -366,21 +260,16 @@ function(input, output, session) {
     })
     resolved.view.mode <- if(is.null(trig$view.mode)) "neighbors" else trig$view.mode
     resolved.max.hops <- if(is.null(trig$max.hops) || is.na(trig$max.hops) || trig$max.hops < 1) 1 else trig$max.hops
-    resolved.max.length <- if(is.null(trig$max.length) || is.na(trig$max.length)) Inf else trig$max.length
-    ready <- if(resolved.view.mode=="paths") {
-      !is.empty(trig$pathways) && !is.empty(trig$source.genes) && !is.empty(trig$dest.genes) && !is.empty(trig$networks)
-    } else {
-      !is.empty(trig$pathways) && !is.empty(trig$genes) && !is.empty(trig$networks)
-    }
+    ready <- !is.empty(trig$pathways) && !is.empty(trig$genes) && !is.empty(trig$networks)
     if(ready){
       multilayer.net <- build.pathway.net(trig$data.list,metapathway.list,pathway.list,ortho.list,
                                           trig$networks,trig$pathways,trig$genes,trig$hide,
                                           view.mode = resolved.view.mode,
-                                          source.genes = trig$source.genes, dest.genes = trig$dest.genes,
-                                          max.hops = resolved.max.hops, max.length = resolved.max.length,
-                                          only.perturbed.paths = isTRUE(trig$only.perturbed.paths))
+                                          max.hops = resolved.max.hops,
+                                          forward = isTRUE(trig$forward), backward = isTRUE(trig$backward),
+                                          only.perturbed = isTRUE(trig$only.perturbed))
       pathway.plot <- plot.pathway(multilayer.net$nodes,multilayer.net$edges,view.mode = resolved.view.mode)
-      legend.info(if(nrow(multilayer.net$nodes)>0) c(get.legend.info(multilayer.net$nodes), list(view.mode=resolved.view.mode)) else NULL)
+      legend.info(if(nrow(multilayer.net$nodes)>0) get.legend.info(multilayer.net$nodes) else NULL)
       pathway.plot
     } else {
       legend.info(NULL)
@@ -402,21 +291,9 @@ function(input, output, session) {
                tags$div(style = "width:14px; height:14px; flex-shrink:0; background:white; border:3px solid black;"),
                tags$span("Endpoint", style = "font-size:13px;")
       ),
-      if(identical(info$view.mode, "paths")) tagList(
-        tags$div(style = "display:flex; align-items:center; gap:8px; margin-bottom:8px;",
-                 tags$div(style = "width:14px; height:14px; border-radius:50%; flex-shrink:0; background:grey; border:4px solid #00A651;"),
-                 tags$span("Source node", style = "font-size:13px;")
-        ),
-        tags$div(style = "display:flex; align-items:center; gap:8px; margin-bottom:14px;",
-                 tags$div(style = "width:14px; height:14px; border-radius:50%; flex-shrink:0; background:grey; border:4px solid #ED1C24;"),
-                 tags$span("Destination node", style = "font-size:13px;")
-        )
-      ),
-      if(identical(info$view.mode, "neighbors")) tagList(
-        tags$div(style = "display:flex; align-items:center; gap:8px; margin-bottom:14px;",
-                 tags$div(style = "width:14px; height:14px; border-radius:50%; flex-shrink:0; background:grey; border:4px solid #8E44AD;"),
-                 tags$span("Reference node", style = "font-size:13px;")
-        )
+      tags$div(style = "display:flex; align-items:center; gap:8px; margin-bottom:14px;",
+               tags$div(style = "width:14px; height:14px; border-radius:50%; flex-shrink:0; background:grey; border:4px solid #8E44AD;"),
+               tags$span("Reference node", style = "font-size:13px;")
       ),
       tags$div(
         tags$div("Score", style = "font-size:13px; text-align:center; margin-bottom:3px;"),
@@ -428,22 +305,17 @@ function(input, output, session) {
     )
   })
   
-  #---------------------------------------------------------------------
-  # Scheda "Node comparison": tabella nodo x network con delta e colore -
-  # vedi build.node.comparison.table()/compute.abs.max() in
-  # PathwaysFunctions.R. Ricalcolata automaticamente ogni volta che
-  # rv$data.list cambia (caricamento/eliminazione file) o che il filtro
-  # pathway (input$nodeComparisonPathwayFilter) cambia - mostra tutti i
-  # nodi di tutti i file correntemente caricati (ristretti alle pathway
-  # selezionate, se presenti), non solo quelli perturbati.
-  #---------------------------------------------------------------------
   observeEvent(rv$common.pathways, {
     choices <- if(is.null(rv$common.pathways)) list() else pathways.to.js.choices(sort(rv$common.pathways))
     session$sendCustomMessage("pathway_filter_init", list(choices = choices))
   }, ignoreNULL = FALSE)
   
+  node.comparison.base <- reactive({
+    build.node.comparison.table(rv$data.list, pathway.list, ortho.list)
+  })
+  
   node.comparison.data <- reactive({
-    build.node.comparison.table(rv$data.list, pathway.list, pathways = to.char.vec(input$nodeComparisonPathwayFilter))
+    filter.node.comparison.table(node.comparison.base(), to.char.vec(input$nodeComparisonPathwayFilter))
   })
   
   output$nodeComparisonTable <- DT::renderDT({
@@ -453,37 +325,22 @@ function(input, output, session) {
     }
     
     abs.max <- compute.abs.max(tbl)
-    score.cols <- setdiff(colnames(tbl), c("nodeName","delta","pathwaysList"))
-    #Indici di colonna 0-based per DT (rownames=FALSE, quindi la colonna 0
-    #e' "nodeName"): servono per applicare la colorazione SOLO alle
-    #colonne dei punteggi, non a "Node" o "Delta". "pathwaysList" resta
-    #nella tabella dati (necessaria per il tooltip sul nome del nodo) ma
-    #viene nascosta dalla visualizzazione.
+    table.cols <- node.comparison.columns(tbl)
+    score.cols <- table.cols$score.cols
+    name.cols <- table.cols$name.cols
     score.col.indices <- match(score.cols, colnames(tbl)) - 1
+    name.col.indices <- match(name.cols, colnames(tbl)) - 1
     delta.col.index <- match("delta", colnames(tbl)) - 1
-    node.col.index <- match("nodeName", colnames(tbl)) - 1
     pathways.col.index <- match("pathwaysList", colnames(tbl)) - 1
+    
+    display.names <- colnames(tbl)
+    organisms <- sub("^nodeName\\.", "", name.cols)
+    display.names[name.col.indices + 1] <- if(length(name.cols) == 1) "Node" else paste0("Node (", organisms, ")")
+    display.names[delta.col.index + 1] <- "Delta"
     
     display.tbl <- tbl
     display.tbl[,c(score.cols,"delta")] <- lapply(display.tbl[,c(score.cols,"delta"),drop=FALSE], function(x) round(x,2))
     
-    #Colorazione delle celle: stessa interpolazione blue/grey/red gia'
-    #usata per i nodi nel grafico della rete (vedi build.pathway.net,
-    #"Set node colors"), ma con una trasformazione a radice quadrata
-    #(segno preservato) prima della normalizzazione - riduce il peso
-    #visivo dei rari valori estremi e aumenta la distinguibilita' dei
-    #valori comuni piu' piccoli, restando pero' una scala ASSOLUTA (stesso
-    #valore = sempre stesso colore, indipendentemente da pagina/ricerca
-    #correnti - abs.max e' calcolato sull'INTERA tabella, non sulla
-    #pagina mostrata). Il numero non viene mostrato direttamente nella
-    #cella (solo il colore): resta leggibile al passaggio del mouse
-    #tramite un tooltip personalizzato (non l'attributo HTML "title": il
-    #tooltip nativo del browser e' un elemento di sistema, il cui font
-    #NON e' controllabile via CSS - da qui la scelta di un tooltip fatto
-    #a mano, per poterne controllare la dimensione del testo). Un bordo
-    #bianco attorno a ciascuna cella separa visivamente le celle
-    #adiacenti nella stessa riga, che altrimenti si fondono quando hanno
-    #colori simili.
     color.js <- sprintf("
       function(td, cellData, rowData, row, col) {
         $(td).css('border', '3px solid #fff');
@@ -512,26 +369,13 @@ function(input, output, session) {
         td.innerHTML = '<span class=\"node-cmp-tooltip\">' + v.toFixed(2) + '</span>';
       }", abs.max)
     
-    #Elenco delle pathway a cui appartiene il nodo (colonna "Node"),
-    #letto dalla colonna nascosta "pathwaysList" (indice %s) tramite
-    #rowData - DataTables include SEMPRE tutte le colonne in rowData,
-    #anche quelle nascoste dalla visualizzazione (visible=FALSE non le
-    #rimuove dai dati, solo dal rendering).
-    #
-    #BUG FIX (segnalato in produzione): un tooltip al passaggio del mouse
-    #con contenuto scorrevole e' problematico quando si trova dentro un
-    #contenitore che ha GIA' un proprio scroll orizzontale (qui, la
-    #tabella) - il gesto di scorrimento del mouse viene conteso tra i due
-    #scroll annidati, rendendo difficile scorrere l'elenco. Sostituito
-    #con un popover attivato al CLICK, in position:fixed (ancorato alla
-    #finestra del browser, non alla tabella): il suo scroll verticale e'
-    #cosi' completamente indipendente da qualunque contenitore scorrevole
-    #della pagina. Un unico elemento popover viene creato una volta sola
-    #e riusato per tutte le celle (evita di duplicare l'elemento per ogni
-    #riga), con un pulsante di chiusura esplicito e chiusura al click
-    #fuori dal popover.
     node.tooltip.js <- sprintf("
       function(td, cellData, rowData, row, col) {
+        if (cellData === null || cellData === undefined) {
+          $(td).css('background-color', '#fff');
+          td.innerHTML = '<span style=\"color:#aaa; font-style:italic; font-size:12px; font-weight:normal;\">Not present</span>';
+          return;
+        }
         var pathwaysList = rowData[%s];
         if (!pathwaysList) { return; }
         $(td).addClass('node-cmp-name-cell');
@@ -580,7 +424,7 @@ function(input, output, session) {
       }", pathways.col.index)
     
     datatable(display.tbl,
-              colnames = c("Node" = "nodeName", "Delta" = "delta"),
+              colnames = display.names,
               rownames = FALSE,
               filter = "none",
               selection = "none",
@@ -590,7 +434,7 @@ function(input, output, session) {
                 order = list(list(delta.col.index, "desc")),
                 columnDefs = list(
                   list(targets = score.col.indices, createdCell = JS(color.js)),
-                  list(targets = node.col.index, createdCell = JS(node.tooltip.js)),
+                  list(targets = name.col.indices, className = "node-cmp-name-col", createdCell = JS(node.tooltip.js)),
                   list(targets = pathways.col.index, visible = FALSE)
                 )
               ))

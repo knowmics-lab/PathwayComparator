@@ -43,7 +43,6 @@ body <- dashboardBody(
     tags$script(src = "wizard.js"),
     tags$script(src = "pathway_filter.js")
   ),
-  
   conditionalPanel(
     condition = "!output.hasFiles",
     box(width = 12, status = "primary", solidHeader = FALSE, title = "How to use?",
@@ -54,34 +53,10 @@ body <- dashboardBody(
         )
     )
   ),
-  
-  # ===================== TAB: Network view / Node comparison =====================
-  # Le due modalita' di visualizzazione (grafico della rete vs tabella di
-  # confronto punteggi tra i file caricati) condividono lo stesso
-  # caricamento file, ma non la stessa selezione: il wizard di ricerca
-  # (Search by Pathway/Node) resta specifico della scheda "Network view",
-  # dato che "Node comparison" mostra SEMPRE tutti i nodi di tutti i file
-  # caricati, senza bisogno di restringere a una pathway.
-  #
-  # Il pannello a tab compare non appena rv$data.list riceve il primo file
-  # (output.hasFiles) - questo non soffre dello stesso problema di
-  # tempistica dei pannelli di caricamento sotto, dato che deve solo
-  # diventare vero UNA VOLTA e restare tale, non passare da vero a falso
-  # all'interno dello stesso ciclo reattivo.
-  #
-  # Contenuto reale e indicatore di attesa in ciascuna scheda sono
-  # avvolti in shinyjs::hidden() con ID propri, mostrati/nascosti
-  # ESPLICITAMENTE lato server (vedi start.loading()/stop.loading() in
-  # server.R) - un conditionalPanel basato su un reactiveValues NON
-  # funzionerebbe qui, dato che l'intero caricamento/eliminazione avviene
-  # in un solo observeEvent sincrono: un valore che passa da TRUE a FALSE
-  # nello stesso ciclo reattivo non produce mai un aggiornamento
-  # osservabile lato client.
   conditionalPanel(
     condition = "output.hasFiles",
     tabsetPanel(
       id = "mainTabs", type = "tabs",
-      
       tabPanel("Node comparison",
                shinyjs::hidden(
                  tags$div(id = "nodeComparisonLoading", class = "tab-loading-panel",
@@ -89,17 +64,6 @@ body <- dashboardBody(
                ),
                shinyjs::hidden(
                  tags$div(id = "nodeComparisonContent",
-                          # Tabella nodo x network con delta e colore in scala assoluta
-                          # (identica a quella usata nel grafico della rete, con
-                          # trasformazione a radice quadrata per dare piu' risalto ai
-                          # valori comuni piu' piccoli rispetto ai rari outlier estremi) -
-                          # vedi build.node.comparison.table()/compute.abs.max() in
-                          # PathwaysFunctions.R e output$nodeComparisonTable in server.R.
-                          # Il filtro pathway (facoltativo, selezione multipla) restringe
-                          # la tabella ai nodi che appartengono ad ALMENO UNA delle pathway
-                          # scelte (unione, non intersezione); il tooltip sul nome del
-                          # nodo (colonna "Node") continua pero' a mostrare SEMPRE tutte le
-                          # pathway di appartenenza, non solo quella usata per filtrare.
                           fluidRow(
                             column(6, style="margin-top:16px;",
                                    tags$div(style="font-weight:bold; margin-bottom:6px;",
@@ -114,7 +78,6 @@ body <- dashboardBody(
                  )
                )
       ),
-      
       tabPanel("Network view",
                shinyjs::hidden(
                  tags$div(id = "networkViewLoading", class = "tab-loading-panel",
@@ -125,12 +88,6 @@ body <- dashboardBody(
                           fluidRow(
                             column(12, tags$div(id = "searchWizard"))
                           ),
-                          # Layer da confrontare ed elementi della pathway da mostrare (di
-                          # default nascosti - vedi selected=character(0) sotto): non
-                          # influenzano cosa e' ricercabile/selezionabile nel wizard sopra,
-                          # solo cosa viene disegnato nel grafico finale. Compaiono solo
-                          # quando la selezione e' completa a sufficienza da produrre un
-                          # grafico (output.readyToPlot).
                           conditionalPanel(
                             condition = "output.readyToPlot",
                             fluidRow(
@@ -143,7 +100,7 @@ body <- dashboardBody(
                               column(4,
                                      tags$p("", style="margin-left:20px; margin-top:26px; margin-bottom:4px; font-weight:bold;"),
                                      checkboxGroupInput("showElements", NULL, c("Show compounds","Show drugs","Show miRNAs"),
-                                                        selected = character(0), inline=T)
+                                                        selected = "Show miRNAs", inline=T)
                               )
                             )
                           ),
@@ -160,7 +117,6 @@ body <- dashboardBody(
       )
     )
   ),
-  
   tags$head(tags$style(HTML("
     .navbar-custom-menu { position: absolute; display: inline-block; }
     .content-wrapper { background-color: #fafafc !important; }
@@ -218,7 +174,7 @@ body <- dashboardBody(
       border-radius: 0 0 8px 8px; padding: 18px 16px;
     }
     #nodeComparisonTable td { text-align: center; vertical-align: middle; }
-    #nodeComparisonTable td:first-child { text-align: left; font-weight: 600; }
+    #nodeComparisonTable td.node-cmp-name-col { text-align: left; font-weight: 600; }
     #nodeComparisonTable td:last-child { font-size: 15px; font-weight: 600; }
     .node-cmp-tooltip {
       display: none; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);

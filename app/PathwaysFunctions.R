@@ -57,17 +57,6 @@ read.phensim.file <- function(file)
   return(final.data)
 }
 
-#-----------------------------------------------------------------------------
-# Dato un vettore di riferimenti nodo nel formato "nodeName\nnetwork" (come
-# restituito dai picker pathwaySel/geneSel/sourceSel/destSel), espande la
-# selezione ai nodi ortologhi corrispondenti in TUTTI gli organismi
-# rappresentati in pathway.list, cosi' che lo stesso gene selezionato in un
-# solo layer/organismo venga comunque riconosciuto negli altri layer
-# caricati per organismi diversi. Estratta come funzione a se' perche' la
-# modalita' "paths" (cammini da sorgenti a destinazioni) deve ripetere
-# questa stessa espansione due volte, una per i nodi sorgente e una per i
-# nodi destinazione.
-#-----------------------------------------------------------------------------
 expand.to.ortho.nodes <- function(genes, data.list, pathway.list, ortho.list)
 {
   ref.genes <- if(length(genes)==0) character(0) else sapply(strsplit(genes,"\n"),function(x){x[1]})
@@ -101,164 +90,82 @@ expand.to.ortho.nodes <- function(genes, data.list, pathway.list, ortho.list)
   list(ref.genes=ref.genes, ortho.nodes=unique(ortho.nodes))
 }
 
-#-----------------------------------------------------------------------------
-# Dato un elenco di archi diretti (colonne "source","target") e due insiemi
-# di nodi (source.nodes, dest.nodes), restituisce SOLO i nodi/archi che
-# giacciono su ALMENO UN cammino diretto da un nodo sorgente a un nodo
-# destinazione - cioe' l'intersezione tra "raggiungibile in avanti da
-# qualche sorgente" e "puo' raggiungere all'indietro qualche destinazione".
-# Un nodo che soddisfa entrambe le condizioni e' per definizione
-# attraversato da almeno un cammino sorgente->destinazione: qualunque arco
-# tra due nodi di questo insieme e' quindi utilizzabile su un simile
-# cammino, e viene incluso nel risultato (sottografo indotto).
-#
-# max.length (default Inf, nessun limite) scarta i nodi la cui distanza
-# combinata (dalla sorgente piu' vicina + verso la destinazione piu'
-# vicina) supera il limite - un'approssimazione pratica e standard quando
-# ci sono piu' sorgenti/destinazioni contemporaneamente (il cammino piu'
-# breve complessivo che attraversa il nodo potrebbe usare una sorgente per
-# il primo tratto e una destinazione diversa per il secondo).
-#
-# Restituisce anche un data.frame "roles" (node, path.role) che marca
-# ciascun nodo incluso come "source", "destination", o "both" (se lo
-# stesso nodo e' presente in entrambi gli insiemi) - usato per evidenziare
-# visivamente sorgenti e destinazioni nel grafico.
-#-----------------------------------------------------------------------------
-get.paths.between.edges <- function(edges.df, source.nodes, dest.nodes, max.length = Inf, perturbed.nodes = NULL)
+bfs.multi.source <- function(g, start.nodes, mode = "out", max.depth = Inf, blocked = NULL)
 {
-  empty.result <- list(edges = edges.df[0,], roles = data.frame(node = character(0), path.role = character(0), stringsAsFactors = FALSE))
-  if(nrow(edges.df) == 0) return(empty.result)
-  all.nodes <- unique(c(edges.df$source, edges.df$target))
-  source.nodes <- intersect(source.nodes, all.nodes)
-  dest.nodes <- intersect(dest.nodes, all.nodes)
-  if(length(source.nodes) == 0 || length(dest.nodes) == 0) return(empty.result)
-  
-  g <- igraph::graph_from_data_frame(unique(edges.df[,c("source","target")]), directed = TRUE,
-                                     vertices = data.frame(name = all.nodes, stringsAsFactors = FALSE))
-  
-  #BUG FIX (segnalato in produzione: "sembra che la ricerca dei cammini non
-  #tenga conto della direzione degli archi"): le pathway biologiche
-  #contengono spesso cicli/anelli di retroazione. Con una BFS "normale"
-  #(illimitata), la ricerca in avanti dalle sorgenti puo' PROSEGUIRE OLTRE
-  #una destinazione gia' raggiunta seguendo un ciclo, "rientrando" poi da
-  #un'altra direzione e facendo risultare raggiungibili all'indietro anche
-  #nodi che in realta' si trovano solo "a valle" di una destinazione -
-  #cioe' su un cammino che passa GIA' per la destinazione e prosegue oltre,
-  #il che non ha senso per una query "mostrami i cammini da X a Y". La BFS
-  #qui sotto si comporta come una normale BFS (stessa distanza calcolata
-  #per ogni nodo raggiunto), con l'unica differenza che, una volta
-  #raggiunto un nodo "terminale" (le destinazioni per la ricerca in avanti,
-  #le sorgenti per quella all'indietro), non prosegue l'esplorazione OLTRE
-  #quel nodo - lo marca comunque come raggiunto, semplicemente non lo usa
-  #per scoprire ulteriori nodi.
-  bfs.stop.at <- function(start.node, mode, terminal.nodes) {
-    node.names <- igraph::V(g)$name
-    dist <- setNames(rep(NA_integer_, length(node.names)), node.names)
-    start.id <- match(start.node, node.names)
-    if(is.na(start.id)) return(dist)
-    dist[start.node] <- 0L
-    frontier <- start.id
-    #BUG FIX (segnalato in produzione: selezionando un nodo sia come
-    #sorgente sia come una delle destinazioni - es. ISG15 sorgente, e
-    #ISG15 stesso incluso tra le destinazioni insieme a UBB - la ricerca
-    #non trovava PIU' ALCUN cammino, nemmeno quello verso UBB che esisteva
-    #prima di aggiungere ISG15 alle destinazioni). Il nodo di PARTENZA di
-    #ciascuna ricerca va sempre escluso dal proprio insieme "terminale":
-    #la regola "non proseguire oltre un terminale gia' raggiunto" si
-    #applica ai nodi INCONTRATI durante l'esplorazione (per non
-    #proseguire oltre una destinazione gia' raggiunta), non al punto di
-    #partenza stesso - da cui dobbiamo sempre poter esplorare, anche se e'
-    #esso stesso "terminale" per un ALTRO ruolo (qui: sorgente=ISG15 e
-    #ISG15 e' ANCHE tra le destinazioni).
-    terminal.set <- setdiff(intersect(terminal.nodes, node.names), start.node)
-    d <- 0L
-    repeat {
-      expandable <- frontier[!(node.names[frontier] %in% terminal.set)]
-      if(length(expandable) == 0) break
-      neighbor.ids <- unique(unlist(igraph::adjacent_vertices(g, expandable, mode = mode)))
-      neighbor.ids <- neighbor.ids[is.na(dist[node.names[neighbor.ids]])]
-      if(length(neighbor.ids) == 0) break
-      d <- d + 1L
-      dist[node.names[neighbor.ids]] <- d
-      frontier <- neighbor.ids
-    }
-    dist
+  if(is.finite(max.depth)) max.depth <- floor(max.depth)
+  node.names <- igraph::V(g)$name
+  dist <- setNames(rep(NA_integer_, length(node.names)), node.names)
+  blocked.id <- if(is.null(blocked)) NA_integer_ else match(blocked, node.names)
+  start.ids <- unique(match(start.nodes, node.names))
+  start.ids <- setdiff(start.ids[!is.na(start.ids)], blocked.id)
+  if(length(start.ids) == 0) return(dist)
+  dist[start.ids] <- 0L
+  frontier <- start.ids
+  d <- 0L
+  while(length(frontier) > 0 && d < max.depth) {
+    neighbor.ids <- unique(as.integer(unlist(igraph::adjacent_vertices(g, frontier, mode = mode))))
+    neighbor.ids <- setdiff(neighbor.ids[is.na(dist[neighbor.ids])], blocked.id)
+    if(length(neighbor.ids) == 0) break
+    d <- d + 1L
+    dist[neighbor.ids] <- d
+    frontier <- neighbor.ids
   }
-  
-  #Distanza minima da QUALUNQUE sorgente (in avanti, fermandosi alle
-  #destinazioni) e verso QUALUNQUE destinazione (all'indietro, fermandosi
-  #alle sorgenti), per ciascun nodo del grafo.
-  min.forward <- setNames(rep(NA_integer_, length(igraph::V(g))), igraph::V(g)$name)
-  for(src in source.nodes) min.forward <- pmin(min.forward, bfs.stop.at(src, "out", dest.nodes), na.rm = TRUE)
-  min.backward <- setNames(rep(NA_integer_, length(igraph::V(g))), igraph::V(g)$name)
-  for(dst in dest.nodes) min.backward <- pmin(min.backward, bfs.stop.at(dst, "in", source.nodes), na.rm = TRUE)
-  
-  relevant.nodes <- names(min.forward)[!is.na(min.forward) & !is.na(min.backward)]
-  if(length(relevant.nodes) == 0) return(empty.result)
-  if(is.finite(max.length)) {
-    total.dist <- min.forward[relevant.nodes] + min.backward[relevant.nodes]
-    relevant.nodes <- relevant.nodes[total.dist <= max.length]
-  }
-  if(length(relevant.nodes) == 0) return(empty.result)
-  
-  #Filtro opzionale: mantieni solo i nodi che giacciono su un cammino che
-  #attraversa ALMENO UN nodo perturbato (score diverso da zero). Un nodo e'
-  #"utile" per questo filtro se e' esso stesso perturbato, oppure se puo'
-  #raggiungere un nodo perturbato restando comunque in grado di
-  #raggiungere una destinazione (e' "prima" di un nodo perturbato su
-  #qualche cammino), oppure se e' raggiungibile da un nodo perturbato
-  #restando comunque raggiungibile da una sorgente (e' "dopo" un nodo
-  #perturbato su qualche cammino).
-  #BUG FIX: NULL (filtro disattivato) e un vettore VUOTO ma non-NULL
-  #(filtro attivo, ma nessun nodo perturbato esiste affatto nella pathway)
-  #sono due situazioni DIVERSE - la seconda deve dare un risultato vuoto
-  #(nessun cammino passa per un nodo perturbato se non ce n'e' nessuno),
-  #non essere trattata come "filtro assente". Il controllo va quindi fatto
-  #solo su is.null(), non sulla lunghezza.
-  if(!is.null(perturbed.nodes)) {
-    perturbed.relevant <- intersect(perturbed.nodes, relevant.nodes)
-    if(length(perturbed.relevant) == 0) return(empty.result)
-    
-    reaches.perturbed <- setNames(rep(FALSE, length(relevant.nodes)), relevant.nodes)
-    reached.from.perturbed <- setNames(rep(FALSE, length(relevant.nodes)), relevant.nodes)
-    for(p in perturbed.relevant) {
-      d.fwd <- bfs.stop.at(p, "out", dest.nodes)
-      reached <- intersect(names(d.fwd)[!is.na(d.fwd)], relevant.nodes)
-      reached.from.perturbed[reached] <- TRUE
-      d.bwd <- bfs.stop.at(p, "in", source.nodes)
-      reaches <- intersect(names(d.bwd)[!is.na(d.bwd)], relevant.nodes)
-      reaches.perturbed[reaches] <- TRUE
-    }
-    useful <- (relevant.nodes %in% perturbed.relevant) | reaches.perturbed[relevant.nodes] | reached.from.perturbed[relevant.nodes]
-    relevant.nodes <- relevant.nodes[useful]
-  }
-  if(length(relevant.nodes) == 0) return(empty.result)
-  
-  relevant.edges <- edges.df[edges.df$source %in% relevant.nodes & edges.df$target %in% relevant.nodes, , drop = FALSE]
-  
-  is.source <- relevant.nodes %in% source.nodes
-  is.dest <- relevant.nodes %in% dest.nodes
-  roles.df <- data.frame(node = relevant.nodes,
-                         path.role = ifelse(is.source & is.dest, "both", ifelse(is.source, "source", ifelse(is.dest, "destination", NA_character_))),
-                         stringsAsFactors = FALSE)
-  
-  list(edges = relevant.edges, roles = roles.df)
+  dist
 }
 
-#-----------------------------------------------------------------------------
-# Dato un elenco di archi diretti e un insieme di nodi di riferimento,
-# restituisce il sottografo indotto su tutti i nodi entro max.hops passi
-# (in ENTRAMBE le direzioni, cioe' ignorando il verso degli archi - a
-# differenza di get.paths.between.edges, qui non c'e' una direzione
-# sorgente->destinazione, solo "vicinanza" al nodo di riferimento) da
-# ALMENO UNO dei nodi di riferimento. Con max.hops=1 riproduce esattamente
-# il comportamento storico della modalita' Ego-network (nodo selezionato +
-# vicini immediati, con gli archi tra i vicini stessi inclusi).
-#
-# Restituisce anche un data.frame "roles" (node, path.role="ego") che
-# marca i nodi di riferimento stessi, per evidenziarli visivamente nel
-# grafico.
-#-----------------------------------------------------------------------------
+outward.path.edges <- function(src, dst, start.nodes, max.hops)
+{
+  none <- rep(FALSE, length(src))
+  if(length(src) == 0) return(none)
+  all.nodes <- unique(c(src, dst))
+  make.graph <- function(from, to) {
+    igraph::graph_from_data_frame(unique(data.frame(from = from, to = to, stringsAsFactors = FALSE)),
+                                  directed = TRUE,
+                                  vertices = data.frame(name = all.nodes, stringsAsFactors = FALSE))
+  }
+  g <- make.graph(src, dst)
+  d <- bfs.multi.source(g, start.nodes, "out", max.hops)
+  ds <- d[src]
+  dd <- d[dst]
+  candidate <- !is.na(ds) & !is.na(dd) & ds <= max.hops - 1L & src != dst
+  valid <- candidate & dd >= ds
+  
+  back <- candidate & dd < ds
+  if(any(back)) {
+    back.rows <- split(which(back), dst[back])
+    for(v in names(back.rows)) {
+      dv <- bfs.multi.source(g, setdiff(start.nodes, v), "out", max.hops - 1L, blocked = v)
+      rows <- back.rows[[v]]
+      valid[rows] <- !is.na(dv[src[rows]])
+    }
+  }
+  valid
+}
+
+get.paths.through.edges <- function(edges.df, ref.nodes, max.hops = 1, forward = TRUE, backward = TRUE, perturbed.nodes = NULL)
+{
+  ref.nodes <- unique(ref.nodes)
+  roles.df <- data.frame(node = as.character(ref.nodes), path.role = rep("ego", length(ref.nodes)), stringsAsFactors = FALSE)
+  empty.result <- list(edges = edges.df[0,], roles = roles.df)
+  if(nrow(edges.df) == 0 || length(ref.nodes) == 0) return(empty.result)
+  if(is.null(max.hops) || is.na(max.hops) || max.hops < 1) max.hops <- 1
+  max.hops <- as.integer(floor(max.hops))
+  eligible <- rep(TRUE, nrow(edges.df))
+  if(!is.null(perturbed.nodes)) {
+    allowed.nodes <- union(perturbed.nodes, ref.nodes)
+    eligible <- edges.df$source %in% allowed.nodes & edges.df$target %in% allowed.nodes
+  }
+  keep <- rep(FALSE, nrow(edges.df))
+  if(any(eligible)) {
+    sub.edges <- edges.df[eligible, , drop = FALSE]
+    keep.sub <- rep(FALSE, nrow(sub.edges))
+    if(isTRUE(forward))  keep.sub <- keep.sub | outward.path.edges(sub.edges$source, sub.edges$target, ref.nodes, max.hops)
+    if(isTRUE(backward)) keep.sub <- keep.sub | outward.path.edges(sub.edges$target, sub.edges$source, ref.nodes, max.hops)
+    keep[eligible] <- keep.sub
+  }
+  list(edges = edges.df[keep, , drop = FALSE], roles = roles.df)
+}
+
 get.ego.network.edges <- function(edges.df, ref.nodes, max.hops = 1)
 {
   empty.result <- list(edges = edges.df[0,], roles = data.frame(node = character(0), path.role = character(0), stringsAsFactors = FALSE))
@@ -270,21 +177,8 @@ get.ego.network.edges <- function(edges.df, ref.nodes, max.hops = 1)
   
   g <- igraph::graph_from_data_frame(unique(edges.df[,c("source","target")]), directed = TRUE,
                                      vertices = data.frame(name = all.nodes, stringsAsFactors = FALSE))
-  
-  neighborhood.nodes <- character(0)
-  for(ref in ref.nodes) {
-    ref.id <- match(ref, igraph::V(g)$name)
-    #mode="all": ignora il verso degli archi, cosi' da includere sia
-    #predecessori che successori del nodo di riferimento, come nella
-    #logica storica del "vicinato" (non direzionale).
-    bfs.res <- igraph::bfs(g, root = ref.id, mode = "all", father = TRUE, dist = TRUE, unreachable = FALSE)
-    father <- as.integer(bfs.res$father)
-    dist <- as.integer(bfs.res$dist)
-    reached <- (seq_along(father) == ref.id) | !is.na(father)
-    within.hops <- reached & !is.na(dist) & dist <= max.hops
-    neighborhood.nodes <- c(neighborhood.nodes, igraph::V(g)$name[which(within.hops)])
-  }
-  neighborhood.nodes <- unique(neighborhood.nodes)
+  dist <- bfs.multi.source(g, ref.nodes, "all", max.hops)
+  neighborhood.nodes <- names(dist)[!is.na(dist)]
   if(length(neighborhood.nodes) == 0) return(empty.result)
   
   relevant.edges <- edges.df[edges.df$source %in% neighborhood.nodes & edges.df$target %in% neighborhood.nodes, , drop = FALSE]
@@ -295,27 +189,14 @@ get.ego.network.edges <- function(edges.df, ref.nodes, max.hops = 1)
 
 build.pathway.net <- function(data.list,metapathway.list,pathway.list,ortho.list,
                               networks,pathways,genes,hide.elements,view.mode="neighbors",
-                              source.genes=NULL,dest.genes=NULL,max.hops=1,max.length=Inf,
-                              only.perturbed.paths=FALSE)
+                              max.hops=1,forward=TRUE,backward=TRUE,only.perturbed=FALSE)
 {
   multilayer.net <- list()
   
-  #Get reference genes for gene-centric visualization. In modalita' "paths"
-  #(cammini da sorgenti a destinazioni) l'espansione agli ortologhi va
-  #fatta separatamente per i nodi sorgente e per quelli destinazione;
-  #altrimenti (modalita' "neighbors"/ego-network) si usa il singolo
-  #elenco "genes" come prima.
-  if(view.mode=="paths") {
-    src.expansion <- expand.to.ortho.nodes(source.genes, data.list, pathway.list, ortho.list)
-    dst.expansion <- expand.to.ortho.nodes(dest.genes, data.list, pathway.list, ortho.list)
-    ref.genes <- unique(c(src.expansion$ref.genes, dst.expansion$ref.genes))
-    source.ortho.nodes <- src.expansion$ortho.nodes
-    dest.ortho.nodes <- dst.expansion$ortho.nodes
-  } else {
-    gene.expansion <- expand.to.ortho.nodes(genes, data.list, pathway.list, ortho.list)
-    ref.genes <- gene.expansion$ref.genes
-    ortho.nodes <- gene.expansion$ortho.nodes
-  }
+  #Get reference genes for gene-centric visualization
+  gene.expansion <- expand.to.ortho.nodes(genes, data.list, pathway.list, ortho.list)
+  ref.genes <- gene.expansion$ref.genes
+  ortho.nodes <- gene.expansion$ortho.nodes
   id.count <- 1
   
   for(net in networks) {
@@ -329,25 +210,10 @@ build.pathway.net <- function(data.list,metapathway.list,pathway.list,ortho.list
     pathway.info <- aggregate(endpoint ~ node + nodeName + node.type, data = pathway.info, FUN = any)
     pathway.nodes.info <- merge(pathway.info,net.node.data$data,all.x=T)
     pathway.nodes.info[is.na(pathway.nodes.info$activity),"activity"] <- 0
-    
-    #Elenco dei nodi perturbati (score diverso da zero), catturato PRIMA
-    #del filtro "Show ..." qui sotto - cosi' un nodo perturbato ma di tipo
-    #nascosto (es. un composto chimico con "Show compounds" non spuntato)
-    #conta comunque come "perturbato" ai fini del filtro opzionale "solo
-    #cammini che passano per un nodo perturbato", coerentemente con il
-    #principio gia' seguito altrove: i filtri "Show ..." controllano solo
-    #cosa viene DISEGNATO, non cosa viene cercato/calcolato.
     all.perturbed.nodes <- pathway.nodes.info[!is.na(pathway.nodes.info$activity) & pathway.nodes.info$activity != 0, "node"]
     
-    #Hide extra elements, if needed (single shared implementation, see apply.hide.filters)
-    #BUG FIX (segnalato in produzione per la modalita' "paths": selezionando
-    #ad es. un miRNA come sorgente e un gene come destinazione, senza "Show
-    #miRNAs" spuntato, non veniva mostrato nulla). I nodi sorgente/
-    #destinazione (modalita' "paths") o di riferimento (modalita'
-    #"neighbors") non devono essere esclusi dal filtro "Show ...", anche se
-    #sono di un tipo nascosto - solo i nodi INTERMEDI/di contorno devono
-    #rispettarlo.
-    always.allowed <- if(view.mode=="paths") unique(c(source.ortho.nodes, dest.ortho.nodes)) else ortho.nodes
+    #Hide extra elements, if needed
+    always.allowed <- ortho.nodes
     pathway.nodes.filtered <- apply.hide.filters(pathway.nodes.info,"node",hide.elements)
     pathway.nodes.info <- pathway.nodes.info[pathway.nodes.info$node %in% pathway.nodes.filtered$node | pathway.nodes.info$node %in% always.allowed,]
     pathway.nodes.info$layer <- rep(net, nrow(pathway.nodes.info))
@@ -355,40 +221,24 @@ build.pathway.net <- function(data.list,metapathway.list,pathway.list,ortho.list
     #Retrieve pathway edges
     pathway.edges.info <- metapathway.info[metapathway.info$source %in% pathway.nodes.info$node & metapathway.info$target %in% pathway.nodes.info$node,]
     node.roles <- NULL
-    if(view.mode=="paths") {
-      # "All paths": tutti i nodi/archi che giacciono su almeno un cammino
-      # diretto da un nodo sorgente a un nodo destinazione (fino a
-      # max.length, se specificato), nella rete GIA' RIDOTTA DAI FILTRI
-      # HIDE (stessa convenzione della modalita' "neighbors": se ad esempio
-      # i miRNA sono nascosti, la ricerca dei cammini avviene nella rete
-      # senza miRNA, salvo le sorgenti/destinazioni stesse).
-      if(length(source.genes)>0 && length(dest.genes)>0) {
-        #Nuova opzione: mostra solo i cammini che passano per ALMENO UN
-        #nodo perturbato (score diverso da zero) - indipendente dal limite
-        #sulla lunghezza dei cammini (max.length), i due filtri si
-        #combinano.
-        perturbed.nodes <- if(isTRUE(only.perturbed.paths)) all.perturbed.nodes else NULL
-        path.result <- get.paths.between.edges(pathway.edges.info, source.ortho.nodes, dest.ortho.nodes,
-                                               max.length = max.length, perturbed.nodes = perturbed.nodes)
+    if(!"All" %in% ref.genes) {
+      if(view.mode=="paths") {
+        perturbed.nodes <- if(isTRUE(only.perturbed)) all.perturbed.nodes else NULL
+        path.result <- get.paths.through.edges(pathway.edges.info, ortho.nodes, max.hops = max.hops,
+                                               forward = forward, backward = backward,
+                                               perturbed.nodes = perturbed.nodes)
         pathway.edges.info <- path.result$edges
         node.roles <- path.result$roles
       } else {
-        pathway.edges.info <- pathway.edges.info[0,]
+        ego.result <- get.ego.network.edges(pathway.edges.info, ortho.nodes, max.hops = max.hops)
+        pathway.edges.info <- ego.result$edges
+        node.roles <- ego.result$roles
       }
-    } else if(!"All" %in% ref.genes) {
-      # "Ego-network": nodi entro max.hops passi (in entrambe le direzioni)
-      # dal/dai nodo/i di riferimento selezionato/i.
-      ego.result <- get.ego.network.edges(pathway.edges.info, ortho.nodes, max.hops = max.hops)
-      pathway.edges.info <- ego.result$edges
-      node.roles <- ego.result$roles
     }
     if(nrow(pathway.edges.info)>0) {
       pathway.nodes.ids <- unique(c(pathway.edges.info$source,pathway.edges.info$target))
-      if(view.mode!="paths" && !"All" %in% ref.genes) pathway.nodes.ids <- unique(c(pathway.nodes.ids, ortho.nodes))
+      if(!"All" %in% ref.genes) pathway.nodes.ids <- unique(c(pathway.nodes.ids, ortho.nodes))
       pathway.nodes.info <- unique(pathway.nodes.info[pathway.nodes.info$node %in% pathway.nodes.ids,])
-    } else if(view.mode=="paths") {
-      #Nessun cammino trovato tra le sorgenti e le destinazioni selezionate.
-      pathway.nodes.info <- pathway.nodes.info[0,]
     } else if(!"All" %in% ref.genes) {
       pathway.nodes.info <- pathway.nodes.info[pathway.nodes.info$node %in% ortho.nodes,]
     }
@@ -533,35 +383,19 @@ plot.pathway <- function(multilayer.nodes,multilayer.edges,background="white",vi
     nodes.shape[multilayer.nodes$endpoint==T] <- "square"
     multilayer.nodes$shape <- nodes.shape
     
-    #Node size: valore fisso di default (non piu' variabile in base alla
-    #distanza/"hop", concetto rimosso insieme a "Max hops" con la nuova
-    #logica sorgente->destinazione dei cammini).
+    #Node size
     multilayer.nodes$size <- 25
     
     #Set tooltip string for nodes
     multilayer.nodes$title <- paste0("Score: ",round(multilayer.nodes$activity,3))
     
-    #Evidenzia i nodi sorgente/destinazione dei cammini (modalita' "All
-    #paths") o di riferimento (modalita' "Ego-network"): un bordo distinto
-    #e piu' spesso, che sovrascrive - solo per questi nodi specifici - il
-    #colore usato altrove per identificare il layer/organismo. L'
-    #informazione sul layer resta comunque visibile su tutti gli altri
-    #nodi del grafico, quindi non se ne perde la lettura complessiva.
+    #Highlight selected nodes
     if("path.role" %in% colnames(multilayer.nodes)) {
-      is.source <- !is.na(multilayer.nodes$path.role) & multilayer.nodes$path.role %in% c("source","both")
-      is.dest   <- !is.na(multilayer.nodes$path.role) & multilayer.nodes$path.role %in% c("destination","both")
-      is.ego    <- !is.na(multilayer.nodes$path.role) & multilayer.nodes$path.role == "ego"
-      multilayer.nodes$color.border[is.source & !is.dest] <- "#00A651"
-      multilayer.nodes$color.border[is.dest & !is.source] <- "#ED1C24"
-      multilayer.nodes$color.border[is.source & is.dest]  <- "#F7941D"
+      is.ego <- !is.na(multilayer.nodes$path.role) & multilayer.nodes$path.role == "ego"
       multilayer.nodes$color.border[is.ego] <- "#8E44AD"
-      multilayer.nodes$borderWidth[is.source | is.dest | is.ego] <- 6
-      role.label <- ifelse(is.source & is.dest, "Source &amp; destination node",
-                           ifelse(is.source, "Source node",
-                                  ifelse(is.dest, "Destination node",
-                                         ifelse(is.ego, "Reference node", NA_character_))))
-      multilayer.nodes$title <- ifelse(is.na(role.label), multilayer.nodes$title,
-                                       paste0(multilayer.nodes$title,"<br>",role.label))
+      multilayer.nodes$borderWidth[is.ego] <- 6
+      multilayer.nodes$title <- ifelse(is.ego, paste0(multilayer.nodes$title,"<br>Reference node"),
+                                       multilayer.nodes$title)
     }
   }
   
@@ -608,38 +442,27 @@ plot.pathway <- function(multilayer.nodes,multilayer.edges,background="white",vi
     
     multilayer.plot$x$nodes[multilayer.plot$x$nodes$level==1,"y"] <- runif(sum(multilayer.plot$x$nodes$level==1),lower.limit,lower.limit+window)
     
-    tmp <- multilayer.edges[multilayer.edges$type=="inter",]
+    inter.edges <- multilayer.edges[multilayer.edges$type=="inter", c("from","to")]
+    layout.nodes <- multilayer.plot$x$nodes
     for(i in 2:num.layers) {
-      sub.tmp <- tmp[tmp$from %in% multilayer.nodes[multilayer.nodes$level==(i-1),"id"] & tmp$to %in% multilayer.nodes[multilayer.nodes$level==i,"id"],]
-      list.ids <- sub.tmp[match(multilayer.plot$x$nodes[multilayer.plot$x$nodes$level==i & multilayer.plot$x$nodes$id %in% multilayer.edges[multilayer.edges$type=="inter","to"],"id"],sub.tmp$to),"from"]
-      multilayer.plot$x$nodes[multilayer.plot$x$nodes$level==i & multilayer.plot$x$nodes$id %in% multilayer.edges[multilayer.edges$type=="inter","to"],"y"][!is.na(list.ids)] <- net.space+multilayer.plot$x$nodes[match(list.ids,multilayer.plot$x$nodes$id),"y"][!is.na(list.ids)]
+      ids.prev <- layout.nodes$id[layout.nodes$level==(i-1)]
+      ids.cur  <- layout.nodes$id[layout.nodes$level==i]
+      prev.to.cur <- inter.edges[inter.edges$from %in% ids.prev & inter.edges$to %in% ids.cur, ]
+      cur.to.prev <- inter.edges[inter.edges$from %in% ids.cur & inter.edges$to %in% ids.prev, ]
+      pairs <- rbind(data.frame(prev=prev.to.cur$from, cur=prev.to.cur$to),
+                     data.frame(prev=cur.to.prev$to,   cur=cur.to.prev$from))
+      pairs <- pairs[!duplicated(pairs$cur),]
+      idx <- which(layout.nodes$level==i & layout.nodes$id %in% pairs$cur)
+      partner.ids <- pairs$prev[match(layout.nodes$id[idx], pairs$cur)]
+      layout.nodes$y[idx] <- net.space + layout.nodes$y[match(partner.ids, layout.nodes$id)]
     }
+    multilayer.plot$x$nodes <- layout.nodes
   }
   
   return(multilayer.plot)
   
 }
 
-#-----------------------------------------------------------------------------
-# Elenco dei nodi selezionabili (per la ricerca "Search by Node"/"Source
-# node"/"Destination node") per ciascun network/layer, dato un insieme di
-# pathway. Include SEMPRE tutti i tipi di nodo (geni, miRNA, farmaci,
-# composti chimici): a differenza di prima, i filtri "Show ..." si
-# applicano solo alla VISUALIZZAZIONE del grafico finale, non a cosa e'
-# ricercabile/selezionabile come nodo di partenza.
-#-----------------------------------------------------------------------------
-#-----------------------------------------------------------------------------
-# Abbrevia un'etichetta troppo lunga con puntini di sospensione, per la
-# visualizzazione nei menu a tendina. Alcuni nomi di composti chimici sono
-# estremamente lunghi e rendevano il menu molto largo indipendentemente
-# dalle regole CSS di larghezza massima/troncamento (probabilmente perche'
-# bootstrap-select calcola la propria larghezza "auto" misurando il testo
-# per intero) - troncare l'etichetta VISUALIZZATA direttamente qui, lato
-# dati, risolve il problema a monte, senza dipendere da alcun
-# comportamento CSS/JS difficile da verificare senza un browser reale.
-# Il VALORE sottostante (usato per la selezione/il confronto con
-# pathway.list$nodeName) NON viene mai troncato: solo l'etichetta mostrata.
-#-----------------------------------------------------------------------------
 truncate.label <- function(x, max.chars = 40)
 {
   ifelse(nchar(x) > max.chars, paste0(substr(x, 1, max.chars - 1), "\u2026"), x)
@@ -674,110 +497,161 @@ get.list.selectable.pathways <- function(list.nodes,data.list,pathway.list)
     sel.pathways <- unique(pathway.info[pathway.info$nodeName %in% nodes.list,"pathwayName"])
     return(sel.pathways)
   })))
-  #Etichetta abbreviata per i nomi di pathway molto lunghi (stesso motivo
-  #e stessa tecnica usata per i nomi di nodo in get.list.selectable.nodes:
-  #il VALORE selezionabile resta il nome completo, solo il testo mostrato
-  #nel menu viene troncato).
+  
   names(list.options) <- truncate.label(list.options)
   return(list.options)
 }
 
-#-----------------------------------------------------------------------------
-# Restringe l'elenco completo dei nodi selezionabili (starting.list.nodes,
-# una lista per network/layer) ai soli network attualmente selezionati -
-# non filtra piu' per tipo di nodo (vedi nota sopra su
-# get.list.selectable.nodes).
-#-----------------------------------------------------------------------------
 filter.selectable.nodes <- function(starting.list.nodes,list.networks)
 {
   starting.list.nodes[list.networks]
 }
 
-#-----------------------------------------------------------------------------
-# Costruisce la tabella "larga" nodo x network per la scheda "Node
-# comparison": una riga per ciascun nodeName distinto tra i network
-# caricati, una colonna per network con il relativo score, e una colonna
-# "delta" (max-min tra i valori NON mancanti di quella riga - NA se un
-# network non ha quel gene/nodo per il proprio organismo, es. perche' e'
-# di un organismo diverso). Ordinata per delta decrescente (i nodi piu'
-# "diversi" tra i file per primi). Tutti i nodi vengono inclusi, non solo
-# quelli con score diverso da zero.
-#-----------------------------------------------------------------------------
-build.node.comparison.table <- function(data.list, pathway.list, pathways = NULL)
+fast.unique <- function(df) as.data.frame(unique(data.table::as.data.table(df)))
+
+get.ortholog.pairs <- function(ortho.list, org1, org2)
 {
-  empty.result <- data.frame(nodeName=character(0), delta=numeric(0), pathwaysList=character(0), stringsAsFactors = FALSE)
-  if(length(data.list) == 0) return(empty.result)
-  
-  organisms.present <- unique(as.character(sapply(data.list, function(d) d$organism)))
-  organisms.present <- organisms.present[!is.na(organisms.present)]
-  organisms.present <- intersect(organisms.present, names(pathway.list))
-  
-  #Elenco COMPLETO (mai filtrato dal parametro "pathways") delle pathway a
-  #cui ciascun nodeName appartiene, aggregato su tutti gli organismi
-  #attualmente rilevanti - usato per il tooltip "a quali pathway
-  #appartiene questo nodo" al passaggio del mouse sul nome, che deve
-  #restare informativo indipendentemente dal filtro pathway attivo.
-  pathway.membership.agg <- data.frame(nodeName=character(0), pathwaysList=character(0), stringsAsFactors = FALSE)
-  if(length(organisms.present) > 0) {
-    pathway.membership <- do.call(rbind, lapply(organisms.present, function(org) {
-      unique(pathway.list[[org]][,c("nodeName","pathwayName")])
-    }))
-    pathway.membership.agg <- aggregate(pathwayName ~ nodeName, data = pathway.membership,
-                                        FUN = function(x) paste(sort(unique(x)), collapse = "|||"))
-    colnames(pathway.membership.agg)[2] <- "pathwaysList"
-  }
-  
-  per.network <- lapply(names(data.list), function(net) {
-    organism <- data.list[[net]]$organism
-    if(is.na(organism) || !(organism %in% names(pathway.list))) return(NULL)
-    pw.data <- pathway.list[[organism]]
-    #Filtro opzionale per pathway selezionate: un nodo resta nella tabella
-    #se appartiene ad ALMENO UNA delle pathway scelte (unione, non
-    #intersezione) - NULL o vettore vuoto significa "nessun filtro",
-    #comportamento identico a prima.
-    if(!is.null(pathways) && length(pathways) > 0) {
-      pw.data <- pw.data[pw.data$pathwayName %in% pathways, ]
+  no.pairs <- data.frame(id1 = character(0), id2 = character(0), stringsAsFactors = FALSE)
+  if(identical(org1, org2)) return(no.pairs)
+  col1 <- paste0(org1, " id")
+  col2 <- paste0(org2, " id")
+  for(pair.name in c(paste0(org1, "-", org2), paste0(org2, "-", org1))) {
+    ortho <- ortho.list[[pair.name]]
+    if(!is.null(ortho) && nrow(ortho) > 0 && all(c(col1, col2) %in% colnames(ortho))) {
+      pairs <- data.frame(id1 = as.character(ortho[[col1]]), id2 = as.character(ortho[[col2]]), stringsAsFactors = FALSE)
+      return(unique(pairs[!is.na(pairs$id1) & !is.na(pairs$id2), , drop = FALSE]))
     }
-    node.names <- unique(pw.data[,c("node","nodeName")])
-    if(nrow(node.names) == 0) return(NULL)
-    merged <- merge(node.names, data.list[[net]]$data, by="node", all.x = FALSE)
-    if(nrow(merged) == 0) return(NULL)
-    merged <- merged[!duplicated(merged$nodeName), c("nodeName","activity")]
-    colnames(merged)[2] <- net
-    merged
-  })
-  per.network <- Filter(Negate(is.null), per.network)
-  if(length(per.network) == 0) return(empty.result)
-  
-  wide <- Reduce(function(a,b) merge(a, b, by = "nodeName", all = TRUE), per.network)
-  
-  score.cols <- setdiff(colnames(wide), "nodeName")
-  wide$delta <- apply(wide[,score.cols,drop=FALSE], 1, function(row) {
-    vals <- row[!is.na(row)]
-    if(length(vals) == 0) return(NA_real_)
-    max(vals) - min(vals)
-  })
-  
-  wide <- merge(wide, pathway.membership.agg, by = "nodeName", all.x = TRUE)
-  wide$pathwaysList[is.na(wide$pathwaysList)] <- ""
-  
-  wide <- wide[order(-wide$delta), ]
-  rownames(wide) <- NULL
-  wide
+  }
+  no.pairs
 }
 
-#-----------------------------------------------------------------------------
-# Massimo assoluto (simmetrico, arrotondato per eccesso) su cui basare la
-# scala colore della tabella "Node comparison" - stessa identica logica
-# gia' usata per colorare i nodi nel grafico della rete (vedi
-# build.pathway.net -> "Set node colors"), ma calcolata su TUTTI i valori
-# della tabella nodo x network (non sul solo sottoinsieme mostrato in una
-# pagina), cosi' che uno stesso valore abbia sempre lo stesso colore in
-# qualunque pagina/ricerca ci si trovi.
-#-----------------------------------------------------------------------------
+build.node.comparison.table <- function(data.list, pathway.list, ortho.list = list(), pathways = NULL)
+{
+  empty.table <- function() {
+    tbl <- data.frame(delta = numeric(0), pathwaysList = character(0), stringsAsFactors = FALSE)
+    attr(tbl, "name.cols") <- character(0)
+    attr(tbl, "score.cols") <- character(0)
+    tbl
+  }
+  if(length(data.list) == 0) return(empty.table())
+  
+  layer.org <- vapply(data.list, function(d) as.character(d$organism)[1], character(1))
+  valid.layers <- names(data.list)[!is.na(layer.org) & layer.org %in% names(pathway.list)]
+  if(length(valid.layers) == 0) return(empty.table())
+  organisms <- unique(layer.org[valid.layers])
+  
+  vertices <- do.call(rbind, lapply(organisms, function(org) {
+    u <- fast.unique(pathway.list[[org]][, c("node","nodeName")])
+    u <- u[order(u$node), ]
+    u <- u[!duplicated(u$node), ]
+    u <- u[!duplicated(u$nodeName), ]
+    data.frame(org = org, node = as.character(u$node), nodeName = as.character(u$nodeName), stringsAsFactors = FALSE)
+  }))
+  vertices$key <- paste(vertices$org, vertices$node, sep = "\t")
+  n.vertices <- nrow(vertices)
+  
+  cliques <- list()
+  if(length(organisms) > 1) {
+    edge.list <- lapply(utils::combn(organisms, 2, simplify = FALSE), function(pr) {
+      pairs <- get.ortholog.pairs(ortho.list, pr[1], pr[2])
+      from <- match(paste(pr[1], pairs$id1, sep = "\t"), vertices$key)
+      to <- match(paste(pr[2], pairs$id2, sep = "\t"), vertices$key)
+      known <- !is.na(from) & !is.na(to)
+      if(!any(known)) NULL else cbind(from[known], to[known])
+    })
+    edges <- do.call(rbind, Filter(Negate(is.null), edge.list))
+    if(!is.null(edges) && nrow(edges) > 0) {
+      g <- igraph::simplify(igraph::make_graph(as.vector(t(edges)), n = n.vertices, directed = FALSE))
+      cliques <- lapply(igraph::max_cliques(g, min = 2), as.integer)
+    }
+  }
+  row.members <- c(cliques, as.list(setdiff(seq_len(n.vertices), unlist(cliques))))
+  n.rows <- length(row.members)
+  members <- data.frame(row = rep(seq_len(n.rows), lengths(row.members)), vertex = unlist(row.members))
+  members$org <- vertices$org[members$vertex]
+  
+  score.mat <- vapply(valid.layers, function(net) {
+    org <- layer.org[[net]]
+    d <- data.list[[net]]$data
+    org.vertices <- which(vertices$org == org)
+    m <- match(as.character(d$node), vertices$node[org.vertices])
+    use <- !is.na(m) & !duplicated(d$node)
+    activity <- rep(NA_real_, n.vertices)
+    activity[org.vertices[m[use]]] <- d$activity[use]
+    mo <- members[members$org == org, ]
+    activity[mo$vertex][match(seq_len(n.rows), mo$row)]
+  }, numeric(n.rows))
+  score.mat <- matrix(score.mat, nrow = n.rows, dimnames = list(NULL, valid.layers))
+  present <- which(rowSums(!is.na(score.mat)) > 0)
+  
+  membership <- do.call(rbind, lapply(organisms, function(org) {
+    pw <- fast.unique(pathway.list[[org]][, c("nodeName","pathwayName")])
+    org.vertices <- which(vertices$org == org)
+    data.frame(vertex = org.vertices[match(as.character(pw$nodeName), vertices$nodeName[org.vertices])],
+               pathwayName = as.character(pw$pathwayName), stringsAsFactors = FALSE)
+  }))
+  membership <- fast.unique(membership[!is.na(membership$vertex), ])
+  if(!is.null(pathways) && length(pathways) > 0) {
+    selected.vertices <- unique(membership$vertex[membership$pathwayName %in% pathways])
+    present <- intersect(present, unique(members$row[members$vertex %in% selected.vertices]))
+  }
+  if(length(present) == 0) return(empty.table())
+  
+  tbl <- data.frame(row.names = seq_along(present))
+  name.cols <- paste0("nodeName.", organisms)
+  for(i in seq_along(organisms)) {
+    mo <- members[members$org == organisms[i], ]
+    tbl[[name.cols[i]]] <- vertices$nodeName[mo$vertex][match(present, mo$row)]
+  }
+  for(net in valid.layers) tbl[[net]] <- score.mat[present, net]
+  
+  mat <- score.mat[present, , drop = FALSE]
+  mat[is.na(mat)] <- 0
+  tbl$delta <- apply(mat, 1, max) - apply(mat, 1, min)
+  
+  row.pathways <- merge(data.table::as.data.table(members[members$row %in% present, c("row","vertex")]),
+                        data.table::as.data.table(membership), by = "vertex", allow.cartesian = TRUE)
+  row.pathways <- fast.unique(as.data.frame(row.pathways)[, c("row","pathwayName")])
+  row.pathways <- row.pathways[order(row.pathways$row, row.pathways$pathwayName), ]
+  pathway.text <- vapply(split(row.pathways$pathwayName, row.pathways$row), paste, character(1), collapse = "|||")
+  tbl$pathwaysList <- unname(pathway.text[as.character(present)])
+  tbl$pathwaysList[is.na(tbl$pathwaysList)] <- ""
+  
+  sort.name <- tbl[[name.cols[1]]]
+  for(col in name.cols[-1]) sort.name <- ifelse(is.na(sort.name), tbl[[col]], sort.name)
+  tbl <- tbl[order(-tbl$delta, sort.name), , drop = FALSE]
+  rownames(tbl) <- NULL
+  
+  attr(tbl, "name.cols") <- name.cols
+  attr(tbl, "score.cols") <- valid.layers
+  tbl
+}
+
+filter.node.comparison.table <- function(tbl, pathways)
+{
+  if(is.null(pathways) || length(pathways) == 0) return(tbl)
+  keep <- vapply(strsplit(tbl$pathwaysList, "|||", fixed = TRUE), function(x) any(x %in% pathways), logical(1))
+  filtered <- tbl[keep, , drop = FALSE]
+  rownames(filtered) <- NULL
+  attr(filtered, "name.cols") <- attr(tbl, "name.cols")
+  attr(filtered, "score.cols") <- attr(tbl, "score.cols")
+  filtered
+}
+
+node.comparison.columns <- function(tbl)
+{
+  score.cols <- attr(tbl, "score.cols")
+  name.cols <- attr(tbl, "name.cols")
+  if(is.null(score.cols)) {
+    name.cols <- grep("^nodeName", colnames(tbl), value = TRUE)
+    score.cols <- setdiff(colnames(tbl), c(name.cols, "delta", "pathwaysList"))
+  }
+  list(name.cols = name.cols, score.cols = score.cols)
+}
+
 compute.abs.max <- function(node.comparison.table)
 {
-  score.cols <- setdiff(colnames(node.comparison.table), c("nodeName","delta","pathwaysList"))
+  score.cols <- node.comparison.columns(node.comparison.table)$score.cols
   if(length(score.cols) == 0) return(1)
   all.vals <- unlist(node.comparison.table[,score.cols,drop=FALSE])
   all.vals <- all.vals[!is.na(all.vals)]

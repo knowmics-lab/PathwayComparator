@@ -1,18 +1,9 @@
-/* ==========================================================================
-   Pathway Filter - selettore multi-scelta per la scheda "Node comparison",
-   nello stesso stile visivo del wizard di ricerca (tag, ricerca testuale,
-   lista con checkbox) - riusa DIRETTAMENTE le classi CSS gia' definite in
-   wizard.css (.wiz-tag, .wiz-search-input, .wiz-option-list, ecc.), senza
-   bisogno di un foglio di stile separato. Componente autonomo (non fa
-   parte dello stato del wizard di ricerca): una sola lista persistente,
-   senza passi, che invia la selezione a Shiny a ogni modifica.
-   ========================================================================== */
-
 (function () {
   "use strict";
 
   var CONTAINER_ID = "pathwayFilterWidget";
   var MAX_RENDERED_OPTIONS = 200;
+  var MAX_RENDERED_TAGS = 30;
 
   var state = {
     choices: [],
@@ -44,11 +35,13 @@
     if (!container) return;
 
     var wrap = el("div", { class: "wiz-list-picker-inner" });
+    var labels = new Map();
+    state.choices.forEach(function (c) { labels.set(c.value, c.label); });
+    var selectedSet = new Set(state.selected);
 
     var tagsRow = el("div", { class: "wiz-selected-tags" });
-    state.selected.forEach(function (v) {
-      var choice = state.choices.find(function (c) { return c.value === v; });
-      var label = choice ? choice.label : v;
+    state.selected.slice(0, MAX_RENDERED_TAGS).forEach(function (v) {
+      var label = labels.has(v) ? labels.get(v) : v;
       var removeBtn = el("button", { class: "wiz-tag-remove", type: "button", text: "\u00d7" });
       removeBtn.addEventListener("click", function (ev) {
         ev.stopPropagation();
@@ -59,6 +52,12 @@
         removeBtn
       ]));
     });
+    if (state.selected.length > MAX_RENDERED_TAGS) {
+      tagsRow.appendChild(el("span", {
+        class: "wiz-tag wiz-tag-more",
+        text: "+" + (state.selected.length - MAX_RENDERED_TAGS) + " more"
+      }));
+    }
     if (state.selected.length > 0) wrap.appendChild(tagsRow);
 
     var searchInput = el("input", {
@@ -68,9 +67,6 @@
     searchInput.addEventListener("input", function (ev) {
       state.searchText = ev.target.value;
       render();
-      // render() ridisegna tutto il widget: il campo di ricerca va
-      // ri-selezionato esplicitamente per non perdere il focus mentre si
-      // digita (stesso accorgimento gia' usato nel wizard di ricerca).
       var refreshed = document.querySelector("#" + CONTAINER_ID + " .wiz-search-input");
       if (refreshed) {
         refreshed.focus();
@@ -90,7 +86,7 @@
       listEl.appendChild(el("div", { class: "wiz-option-empty", text: "No matching pathways" }));
     } else {
       shown.forEach(function (c) {
-        var isSel = state.selected.indexOf(c.value) !== -1;
+        var isSel = selectedSet.has(c.value);
         var checkbox = el("input", { type: "checkbox" });
         checkbox.checked = isSel;
         var row = el("div", { class: "wiz-option-row" + (isSel ? " wiz-option-selected" : "") }, [
@@ -115,11 +111,24 @@
     var actions = el("div", { class: "wiz-list-actions" }, [
       el("span", { class: "wiz-list-count", text: state.selected.length + " selected" })
     ]);
+    var links = el("span", { class: "wiz-list-links" });
+    var pending = filtered.filter(function (c) { return !selectedSet.has(c.value); });
+    if (pending.length > 0) {
+      var selectAllBtn = el("button", {
+        class: "wiz-select-all-link", type: "button",
+        text: (state.searchText ? "Select all matching (" : "Select all (") + filtered.length + ")"
+      });
+      selectAllBtn.addEventListener("click", function () {
+        onChange(state.selected.concat(pending.map(function (c) { return c.value; })));
+      });
+      links.appendChild(selectAllBtn);
+    }
     if (state.selected.length > 0) {
       var clearBtn = el("button", { class: "wiz-clear-link", type: "button", text: "Clear" });
       clearBtn.addEventListener("click", function () { onChange([]); });
-      actions.appendChild(clearBtn);
+      links.appendChild(clearBtn);
     }
+    actions.appendChild(links);
     wrap.appendChild(actions);
 
     var outer = el("div", { class: "wiz-list-picker" }, [wrap]);
@@ -132,11 +141,6 @@
 
     Shiny.addCustomMessageHandler("pathway_filter_init", function (msg) {
       state.choices = msg.choices || [];
-      // Non azzera la selezione corrente quando arrivano scelte
-      // aggiornate (es. cambio di networkSel non tocca le pathway
-      // comuni) - ma rimuove eventuali valori selezionati che non sono
-      // piu' tra le scelte disponibili (es. dopo l'eliminazione di un
-      // file che cambia l'insieme di pathway comuni).
       var validValues = state.choices.map(function (c) { return c.value; });
       var stillValid = state.selected.filter(function (v) { return validValues.indexOf(v) !== -1; });
       if (stillValid.length !== state.selected.length) {
