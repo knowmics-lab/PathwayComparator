@@ -101,9 +101,18 @@ Next, upload the two files into PACO and click on the "Compare" button.
 
 ![PACO_Upload](https://github.com/user-attachments/assets/9a1ad865-2e21-433d-948e-904986d64cde)
 
+Once the upload is completed, in the "Node Comparison" panel on the right, a table is shown with the activity score of all orthologous human and mouse genes in their relative meta-pathway. 
+
+The table is visualized as a heatmap with red cells denoting nodes that are more active than normal condition and blue cells indicating nodes that are less active than normal condition, according to the PHENSIM simulations. Results are sorted (in descending order) by the delta between the activity scores of the human and the corresponding mouse ortholog gene, so that the genes with the highest difference in activity score between the two simulations are shown first. A dropdown menu on the top lets the user filter results for genes belonging to one or more selected pathways.
+
+
+
+<h3>Node comparison</h3>
+
+
 <h3>Search by pathway</h3>
 
-In the first case study, we want to compare the interferon signaling pathway in Human and in Mouse and, in particular, the role of human ISG15 gene and its ortholog in mouse in this pathway. 
+ 
 
 First, in the "2. Search by" Section of the visualization panel, select "Pathway". Then, in the Section "3. Compare & filter", choose "Interferon Signaling" as "Pathway" and "ISG15" as "Gene".
 
