@@ -78,6 +78,8 @@ R-HSA-198753	ERK/MAPK targets	hsa-miR-199b-3p	hsa-miR-199b-3p	No	No	0.0	0.997000
 
 We want to compare perturbed immune system pathways (specifically the "Interferon Signaling" pathway) in mice and humans, following the upregulation of Interferon (IFN)-stimulated gene 15 (ISG15), a ubiquitin-like protein that functions both as an extracellular cytokine and an intracellular protein modifier.
 
+<h3>1. Collect data</h3>
+
 As a preliminary step, we first run two simulations using PHENSIM by upregulating ISG15 in humans and mice, respectively.
 
 Connect to the <a href="https://phensim.tech/">PHENSIM web portal</a>[^1]. Click on "Simulations" on the left sidebar. From the simulation page that appears, clik on "New simple simulation". 
@@ -97,47 +99,79 @@ The launched simulation will then appear on the list of all simulations launched
 
 To perform a PHENSIM simulation by upregulating ISG15 in mice, repeat the same steps on the PHENSIM portal, selecting now "Mus Musculus" as organism.
 
+
+<h3>2. Upload data into PACO</h3>
+
 Next, upload the two files into PACO and click on the "Compare" button. 
 
 ![PACO_Upload](https://github.com/user-attachments/assets/9a1ad865-2e21-433d-948e-904986d64cde)
+
+
+<h3>3. Comparison of pathway nodes</h3>
 
 Once the upload is completed, in the "Node Comparison" panel on the right, a table is shown with the activity score of all orthologous human and mouse genes in their relative meta-pathway. 
 
 The table is visualized as a heatmap with red cells denoting nodes that are more active than normal condition and blue cells indicating nodes that are less active than normal condition, according to the PHENSIM simulations. Results are sorted (in descending order) by the delta between the activity scores of the human and the corresponding mouse ortholog gene, so that the genes with the highest difference in activity score between the two simulations are shown first. A dropdown menu on the top lets the user filter results for genes belonging to one or more selected pathways.
 
+Let's select "Interferon Signaling" from the drop-down menu and see which nodes have the highest differences between the two species. One of them is gene IRF3.
+
+![PACO_Node_Comparison](https://github.com/user-attachments/assets/9243fa0d-46e2-492e-9638-1b46e5018927)
 
 
-<h3>Node comparison</h3>
+<h3>4. Comparison of pathway networks</h3>
 
+Now, we want to investigate the role of IRF3 in the network of "Interferon Signaling" pathway, highlighting which are the closest nodes in the network and how they regulate IRF3 gene in human and mouse. To this aim, select the "Network View" panel on the top.
 
-<h3>Search by pathway</h3>
+![PACO_Network_View](https://github.com/user-attachments/assets/60d46b2e-0cb8-4adb-8253-dd63ab286dec)
 
- 
+The "Network View" panel is used for pathway visualization, according to a set of visualization filters established through a 3-step workflow. The first step is the selection of the type of search (by pathway or by node) and the type of visualization (ego-network of a node or all paths passing through a node).
 
-First, in the "2. Search by" Section of the visualization panel, select "Pathway". Then, in the Section "3. Compare & filter", choose "Interferon Signaling" as "Pathway" and "ISG15" as "Gene".
+<h4>4.1 Search by pathway</h3>
 
-![PACO_ByPathways](https://github.com/user-attachments/assets/3bb47fe2-7d5f-4ff7-87b8-8c718ee0a21b)
+In the search by pathway, the user first chooses one or more pathways to investigate and then one or more genes that belong to the previously selected pathways.
 
-A multilayer network will be visualized, where layers correspond to the perturbation score files we are comparing. Each layer shows the ISG15 gene, its direct neighbors and the links between all these nodes in the selected "Interferon Signaling" pathway of the organism to which the score file refers. Dashed lines connect homologous genes, equal chemical compounds, equal drugs or equal miRNAs in the compared layers. Perturbation scores are represented by using colors (red for positive scores, blue for negative scores) and square nodes represent pathway endpoints (nodes with no incoming edges in the pathway).
+Let's make two examples of search by pathway. 
 
-An alternative visualization consists in showing all the paths in the interferon signaling pathway going backward from ISG15 gene to its upstream predecessors up to a specified distance.
+In the first example, we want to visualize the ego-network of IRF3 gene in the "Interferon Signaling" pathway. In "Search by" select "Pathway" and as "Output type" select "Ego-network". "Max hops" is the maximum distance of nodes to visualize in the ego-network of IRF3: let's keep 1 to visualize only the immediate predecessors and successors of IRF3 in the two species and their links. Then, click on "Next".
 
-For example, we want to visualize all backward paths from ISG15 to its predecessors up to distance 3. To do this, select the visualization option 
-"Show all paths to selected nodes" and set "Max hops" to 3.
+![PACO_Network_View](https://github.com/user-attachments/assets/60d46b2e-0cb8-4adb-8253-dd63ab286dec)
 
-![PACO_ByPathwaysHops](https://github.com/user-attachments/assets/3f26b92f-55e7-45f7-a1b9-f3acf26d01b9)
+In the next step, select "Interferon Signaling" in the "Pathway" drop-down menu and click again on "Next".
 
-In the visualized network of all possible paths, the size of the nodes is proportional to their distance to ISG15: the higher is the distance, the smaller is the node.
+![PACO_bypathway_path](https://github.com/user-attachments/assets/db91832c-31d9-467b-8a86-db69488a7ae0)
 
-<h3>Search by node</h3>
+Then, choose "IRF3" (the human gene) or "Irf3" (the ortholog of IRF3 in mouse) in the "Node" drop-down menu.
 
-As a second case study, let's investigate all pathways in which ISG15 gene is involved and how ISG15 gene is connected to the other nodes in these pathways.
+![PACO_bypathway_node](https://github.com/user-attachments/assets/5a336440-89c7-4a0b-9f6f-8337078de324)
 
-First, in the "2. Search by" Section of the visualization panel, select "Node". Then, in the Section "3. Compare & filter", choose "ISG15" as "Node". In the "Pathway" dropdown-menu click on "Select All" to select all pathways in which ISG15 gene is present in all compared layers. Finally, select (if not already done) "Show selected nodes in selected pathways". The result is the same type of multilayer network descripted in the first case study, depicting ISG15 gene, its direct neighbors and the links between all these genes in the network given by the union of all selected pathways.
+Finally, the requested ego-networks of IRF3 gene in human and mouse will be visualized as a multilayer network, where layers correspond to the species we are comparing. Dashed lines connect orthologous genes and miRNAs or equal drugs and compounds which are present in the compared layers. Nodes are colored according to their PHENSIM activity score (red for positive scores, blue for negative scores, gray for non-active nodes). Node borders are colored according to the layer they belong to. Square nodes (if present) represent pathway endpoints (nodes whose function is reported to significantly affect the pathway activity).
 
-![PACO_ByNodes](https://github.com/user-attachments/assets/1d21af5c-9dfb-4821-a3af-6343373b8228)
+Layers to be included in the visualization (up to 3) can be chosen through the "Layer" drop-down menu. By default, only genes and miRNAs are shown in the network, but compounds and drugs (if present) can be included in the visualization by selecting "Show compounds" and "Show drugs".
 
-Likewise, it is possible to visualize all backward paths from ISG15 to upstream nodes up to a certain distance in the network given by the union of all selected pathways, by clicking on "Show all paths to selected nodes".
+![PACO_bypathway_network](https://github.com/user-attachments/assets/8789b777-ef48-46ef-868b-e1533b803b23)
+
+If one or more pathways and nodes are selected for the search, the multilayer network will show the union of the ego-networks of all selected genes in the union of all selected pathways.
+
+As a second example, we want to visualize all paths of maximum length 2 which start from IRF3 (forward paths) or ends into IRF3 (backward paths) in the Interferon Signaling pathway and pass only through active nodes. The goal is to better understand how upstream and downstream genes of IRF3 in the pathway affect the activity of IRF3, i.e. investigate causes and effects of the different activity pattern of IRF3 in human and mouse.
+
+First, click on "Mode" (on top of the "Network View" panel) or "Start over" (above the "Layer" drop-down menu) to restart the search.
+
+Select "Search by" --> "Pathway" and "Output type" --> "All paths". Keep "Backward paths", "Forward paths" and "Show only perturbed nodes" as selected, in order to visualize both backward and forward paths passing only through active nodes. Set "Max hops" to 2 in order to find paths of maximum length equal to 2. Then, click on "Next" to proceed with the search.
+
+![PACO_bypathway_allpaths](https://github.com/user-attachments/assets/4ef96dc6-9552-4e6f-9f2b-7ebe763bde26)
+
+In the next 2 steps, select again "Interferon Signaling" as "Pathway" and "IRF3" as "Node".
+
+A new multilayer network will be visualized showing all requested backward and forward paths of IRF3 in human and mouse passing through perturbed nodes.
+
+![PACO_bypathway_allpaths_net](https://github.com/user-attachments/assets/0df54a6d-f005-4c22-949b-5d8e86b5241a)
+
+The network visualization help clarify why there is a different activation pattern of IRF3 gene in human and mouse, showing some active genes that are present in the Interferon Signaling of mouse but missing in the human counterpart.
+
+<h4>Search by node</h4>
+
+The search by node works similarly to the search by pathway, with the only difference that the search starts by first selecting one or more nodes and then choosing one or more pathways in which the previously selected nodes are present.
+
 
 <h2>References:</h2>
 
