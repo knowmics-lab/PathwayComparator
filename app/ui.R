@@ -31,7 +31,9 @@ sidebar <- dashboardSidebar(
            title="Supported organisms: Human, Mouse, Rat, Worm, Fly, Zebrafish, Arabidopsis"),
       class="section-label"),
     DTOutput("listFiles"),
-    fileInput("hiddenUpload",label=NULL,multiple=T,buttonLabel = "Add file")
+    fileInput("hiddenUpload",label=NULL,multiple=T,buttonLabel = "Add file"),
+    tags$p(class = "upload-hint",
+           "PHENSIM: one file. MITHrIL: upload both the nodes and the pathways files (same name, ending in _NODES and _PATHWAYS).")
   )
 )
 
@@ -47,7 +49,7 @@ body <- dashboardBody(
     condition = "!output.hasFiles",
     box(width = 12, status = "primary", solidHeader = FALSE, title = "How to use?",
         tags$ol(
-          tags$li("Upload one or more node perturbation score files (PHENSIM, MITHrIL o custom) from left panel."),
+          tags$li("Upload one or more node perturbation score files (PHENSIM, MITHrIL o custom) from left panel. For MITHrIL upload both the nodes and the pathways files: pathway scores (Pathway comparison) come from PHENSIM and MITHrIL files only."),
           tags$li("Choose search mode (by pathway o by node) and output type (Ego-network o All paths)."),
           tags$li("Select pathways/nodes progressively, then adjust layers and node types to show for the visualization.")
         )
@@ -64,6 +66,7 @@ body <- dashboardBody(
                ),
                shinyjs::hidden(
                  tags$div(id = "nodeComparisonContent",
+                          uiOutput("nodeComparisonNotice"),
                           fluidRow(
                             column(6, style="margin-top:16px;",
                                    tags$div(style="font-weight:bold; margin-bottom:6px;",
@@ -78,6 +81,28 @@ body <- dashboardBody(
                  )
                )
       ),
+      tabPanel("Pathway comparison",
+               shinyjs::hidden(
+                 tags$div(id = "pathwayComparisonLoading", class = "tab-loading-panel",
+                          icon("spinner", class="fa-spin"), " Loading files, please wait...")
+               ),
+               shinyjs::hidden(
+                 tags$div(id = "pathwayComparisonContent",
+                          uiOutput("pathwayComparisonInfo"),
+                          fluidRow(
+                            column(6, style="margin-top:16px;",
+                                   tags$div(style="font-weight:bold; margin-bottom:6px;",
+                                            "Filter by node ", icon("circle-question",
+                                                                    title="Shows only pathways that contain at least one of the selected nodes (or their orthologs in the other organisms). Leave empty to show all pathways.")),
+                                   tags$div(id = "pathwayNodeFilterWidget")
+                            )
+                          ),
+                          fluidRow(
+                            column(12, tags$div(style="margin-top:8px;", DTOutput("pathwayComparisonTable")))
+                          )
+                 )
+               )
+      ),
       tabPanel("Network view",
                shinyjs::hidden(
                  tags$div(id = "networkViewLoading", class = "tab-loading-panel",
@@ -85,6 +110,7 @@ body <- dashboardBody(
                ),
                shinyjs::hidden(
                  tags$div(id = "networkViewContent",
+                          uiOutput("networkViewNotice"),
                           fluidRow(
                             column(12, tags$div(id = "searchWizard"))
                           ),
@@ -173,9 +199,17 @@ body <- dashboardBody(
       background: #fff; border: 1px solid #e0dff0; border-top: none;
       border-radius: 0 0 8px 8px; padding: 18px 16px;
     }
-    #nodeComparisonTable td { text-align: center; vertical-align: middle; }
-    #nodeComparisonTable td.node-cmp-name-col { text-align: left; font-weight: 600; }
-    #nodeComparisonTable td:last-child { font-size: 15px; font-weight: 600; }
+    #nodeComparisonTable td, #pathwayComparisonTable td { text-align: center; vertical-align: middle; }
+    #nodeComparisonTable td.node-cmp-name-col, #pathwayComparisonTable td.node-cmp-name-col { text-align: left; font-weight: 600; }
+    #nodeComparisonTable td:last-child, #pathwayComparisonTable td:last-child { font-size: 15px; font-weight: 600; }
+    .node-cmp-tooltip-l { display: block; }
+    .node-cmp-tooltip-p { display: block; font-size: 13px; color: #cfcbe8; margin-top: 3px; }
+    .upload-hint { margin: 6px 15px 0 15px; width: 220px; white-space: normal; word-wrap: break-word; font-size: 11.5px; line-height: 1.35; color: #9a9aa6; }
+    .panel-note {
+      margin: 0 0 10px 0; padding: 7px 12px; font-size: 13px; color: #4a4570;
+      background: #f2f0fa; border-radius: 6px;
+    }
+    .panel-note-warn { background: #fdf3e3; color: #7a5410; }
     .node-cmp-tooltip {
       display: none; position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%);
       background: #2c2c2c; color: #fff; font-size: 16px; padding: 6px 12px; border-radius: 5px;

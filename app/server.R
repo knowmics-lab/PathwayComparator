@@ -15,15 +15,19 @@ function(input, output, session) {
   
   start.loading <- function() {
     shinyjs::hide("nodeComparisonContent")
+    shinyjs::hide("pathwayComparisonContent")
     shinyjs::hide("networkViewContent")
     shinyjs::show("nodeComparisonLoading")
+    shinyjs::show("pathwayComparisonLoading")
     shinyjs::show("networkViewLoading")
   }
   stop.loading <- function() {
     shinyjs::hide("nodeComparisonLoading")
+    shinyjs::hide("pathwayComparisonLoading")
     shinyjs::hide("networkViewLoading")
     if(isTRUE(rv$compared)) {
       shinyjs::show("nodeComparisonContent")
+      shinyjs::show("pathwayComparisonContent")
       shinyjs::show("networkViewContent")
     }
   }
@@ -76,7 +80,16 @@ function(input, output, session) {
     lapply(seq_along(values), function(i) list(value = values[i], label = labels[i]))
   }
   
+  wizard.state <- new.env()
+  wizard.state$version <- 0
+  wizard.state$sent.key <- NULL
+  wizard.pending <- reactiveVal(FALSE)
+  wizard.state$pending.since <- Sys.time()
+  
   send.static.choices <- function(networks = input$networkSel) {
+    key <- paste0(wizard.state$version, "|", paste(sort(as.character(networks)), collapse = "\r"))
+    if(identical(wizard.state$sent.key, key)) return(invisible(NULL))
+    wizard.state$sent.key <- key
     if(!isTRUE(rv$compared) || is.null(rv$list.all.nodes)) {
       session$sendCustomMessage("wizard_init", list(allNodes = list(), allPathways = list()))
       return(invisible(NULL))
@@ -89,20 +102,44 @@ function(input, output, session) {
   }
   
   refresh.search.setup <- function() {
-    if(length(rv$data.list) == 0) {
+    load.ortholog.mappings()
+    rv$compared <- length(rv$data.list) > 0
+    node.conds <- rv$data.list[vapply(rv$data.list, cond.has.nodes, logical(1))]
+    if(length(node.conds) == 0) {
       rv$common.pathways <- NULL
-      rv$list.all.nodes <- NULL
-      rv$compared <- FALSE
-      updatePickerInput(session,"networkSel",choices=NULL,selected=NULL)
-      send.static.choices(NULL)
-      return(invisible(NULL))
+    } else {
+      node.organism <- as.character(sapply(node.conds, function(el) el$organism))
+      list.pathways <- lapply(node.organism, function(org) unique(pathway.list[[org]]$pathwayName))
+      rv$common.pathways <- unique(as.character(Reduce(intersect, list.pathways)))
     }
-    
-    ordered.data.list <- rv$data.list[order(sapply(rv$data.list, function(el) el$organism))]
-    list.organism <- as.character(sapply(ordered.data.list,function(el){el$organism}))
-    
+    if(length(rv$data.list) == 0) {
+      wizard.pending(FALSE)
+      refresh.search.heavy()
+    } else {
+      wizard.state$pending.since <- Sys.time()
+      wizard.pending(TRUE)
+      session$sendCustomMessage("schedule_wizard_prepare", list())
+    }
+  }
+  
+  run.pending.wizard <- function() {
+    if(isTRUE(isolate(wizard.pending()))) {
+      wizard.pending(FALSE)
+      refresh.search.heavy()
+    }
+  }
+  observeEvent(input$wizardPrepare, run.pending.wizard())
+  observe({
+    if(!isTRUE(wizard.pending())) return()
+    invalidateLater(10000)
+    if(as.numeric(difftime(Sys.time(), wizard.state$pending.since, units = "secs")) >= 9.5) isolate(run.pending.wizard())
+  })
+  
+  load.ortholog.mappings <- function() {
+    if(length(rv$data.list) == 0) return(invisible(NULL))
+    list.organism <- sort(as.character(sapply(rv$data.list,function(el){el$organism})))
     if(length(list.organism)>1){
-      org.pairs <- apply(t(combn(sort(list.organism),2)),1,function(row){paste0(row,collapse="-")})
+      org.pairs <- apply(t(combn(list.organism,2)),1,function(row){paste0(row,collapse="-")})
       for(pair in org.pairs) {
         if(!pair %in% names(ortho.list)) {
           ortho.list[[pair]] <<- readRDS(paste0("Data/Orthologs/",pair,".rds"))
@@ -114,17 +151,38 @@ function(input, output, session) {
         ortho.list[[pair]] <<- readRDS(paste0("Data/Orthologs/",pair,".rds"))
       }
     }
+    invisible(NULL)
+  }
+  
+  refresh.search.heavy <- function() {
+    wizard.state$version <- wizard.state$version + 1
+    if(length(rv$data.list) == 0) {
+      rv$common.pathways <- NULL
+      rv$list.all.nodes <- NULL
+      rv$compared <- FALSE
+      updatePickerInput(session,"networkSel",choices=NULL,selected=NULL)
+      send.static.choices(NULL)
+      return(invisible(NULL))
+    }
+    node.conds <- rv$data.list[vapply(rv$data.list, cond.has.nodes, logical(1))]
+    if(length(node.conds) == 0) {
+      rv$common.pathways <- NULL
+      rv$list.all.nodes <- NULL
+      rv$compared <- TRUE
+      updatePickerInput(session,"networkSel",choices=NULL,selected=NULL)
+      send.static.choices(NULL)
+      return(invisible(NULL))
+    }
+    ordered.data.list <- node.conds[order(sapply(node.conds, function(el) el$organism))]
+    node.organism <- as.character(sapply(ordered.data.list,function(el){el$organism}))
     
-    list.pathways <- lapply(list.organism,function(org){unique(pathway.list[[org]]$pathwayName)})
+    list.pathways <- lapply(node.organism,function(org){unique(pathway.list[[org]]$pathwayName)})
     rv$common.pathways <- unique(as.character(Reduce(intersect,list.pathways)))
-    rv$list.all.nodes <- get.list.selectable.nodes(sort(rv$common.pathways),names(rv$data.list),rv$data.list,pathway.list)
+    rv$list.all.nodes <- get.list.selectable.nodes(sort(rv$common.pathways),names(node.conds),rv$data.list,pathway.list)
     rv$compared <- TRUE
     
-    max.opt <- 3
-    if(length(rv$data.list)==2)
-      max.opt <- 2
-    initial.networks <- names(rv$data.list)[1:max.opt]
-    updatePickerInput(session,"networkSel",choices=names(rv$data.list),selected = initial.networks)
+    initial.networks <- head(names(node.conds),3)
+    updatePickerInput(session,"networkSel",choices=names(node.conds),selected = initial.networks)
     send.static.choices(initial.networks)
   }
   
@@ -189,10 +247,9 @@ function(input, output, session) {
     req(file.list)
     start.loading()
     on.exit(stop.loading(), add = TRUE)
-    dataname.list <- c()
+    read.files <- list()
     for(i in 1:nrow(file.list)) {
       file <- file.list[i,]
-      dataname <- strsplit(file$name,"\\.")[[1]][1]
       file.data <- tryCatch(read.phensim.file(file$datapath), error = function(e) NULL)
       if(is.null(file.data) || length(file.data$organism) == 0 || is.na(file.data$organism)) {
         showNotification(
@@ -201,27 +258,21 @@ function(input, output, session) {
         )
         next
       }
-      existing.names <- c(names(rv$data.list), dataname.list)
-      if(dataname %in% existing.names) {
-        suffix <- 2
-        candidate <- paste0(dataname,"_",suffix)
-        while(candidate %in% existing.names) {
-          suffix <- suffix + 1
-          candidate <- paste0(dataname,"_",suffix)
-        }
-        dataname <- candidate
-      }
-      rv$data.list[[dataname]] <- file.data
-      organism <- as.character(file.data$organism)
+      read.files[[length(read.files) + 1]] <- list(name = file$name, data = file.data)
+    }
+    added <- add.files.to.conditions(rv$data.list, read.files)
+    for(msg in added$messages) showNotification(msg$text, type = msg$type, duration = 10)
+    for(dataname in added$created) {
+      organism <- as.character(added$data.list[[dataname]]$organism)
       if(!organism %in% names(metapathway.list)) {
         metapathway.list[[organism]] <<- readRDS(paste0("Data/Metapathways/",organism,".rds"))
         organism.pathways <- readRDS(paste0("Data/Pathways/",organism,".rds"))
         organism.pathways$node.type <- classify.node.type(organism.pathways$node)
         pathway.list[[organism]] <<- organism.pathways
       }
-      dataname.list <- c(dataname.list,dataname)
     }
-    updateSelectInput(session,"uploadedFiles",choices=c(input$uploadedFiles,dataname.list),selected=c(input$uploadedFiles,dataname.list))
+    rv$data.list <- added$data.list
+    updateSelectInput(session,"uploadedFiles",choices=c(input$uploadedFiles,added$created),selected=c(input$uploadedFiles,added$created))
     refresh.search.setup()
   })
   
@@ -235,7 +286,6 @@ function(input, output, session) {
          max.hops = if(is.null(sel)) 1 else sel$maxHops,
          forward = is.null(sel) || is.null(sel$forward) || isTRUE(sel$forward),
          backward = is.null(sel) || is.null(sel$backward) || isTRUE(sel$backward),
-         # come nel wizard, se il campo manca vale il default (attivo)
          only.perturbed = is.null(sel) || is.null(sel$onlyPerturbed) || isTRUE(sel$onlyPerturbed),
          data.list = rv$data.list)
   })
@@ -295,6 +345,10 @@ function(input, output, session) {
                tags$div(style = "width:14px; height:14px; border-radius:50%; flex-shrink:0; background:grey; border:4px solid #8E44AD;"),
                tags$span("Reference node", style = "font-size:13px;")
       ),
+      if(isTRUE(info$has.direct.target)) tags$div(style = "display:flex; align-items:center; gap:8px; margin-bottom:14px;",
+                                                  tags$span(DIRECT.TARGET.MARK, style = "width:14px; text-align:center; font-size:16px; line-height:14px; flex-shrink:0;"),
+                                                  tags$span("Direct target (PHENSIM)", style = "font-size:13px;")
+      ),
       tags$div(
         tags$div("Score", style = "font-size:13px; text-align:center; margin-bottom:3px;"),
         tags$div(style = "width:100%; height:14px; border:1px solid #999; background:linear-gradient(to right, blue, grey, red);"),
@@ -309,6 +363,21 @@ function(input, output, session) {
     choices <- if(is.null(rv$common.pathways)) list() else pathways.to.js.choices(sort(rv$common.pathways))
     session$sendCustomMessage("pathway_filter_init", list(choices = choices))
   }, ignoreNULL = FALSE)
+  
+  node.score.label <- function(type) {
+    switch(as.character(type), PHENSIM = "Activity score", MITHrIL = "Perturbation", "Score")
+  }
+  pathway.score.label <- function(type) {
+    switch(as.character(type), PHENSIM = "Pathway activity score", MITHrIL = "Corrected accumulator", "Score")
+  }
+  
+  tooltip.html.js <- "
+        function pacoFmtP(p) { return (p < 0.001 && p > 0) ? p.toExponential(1) : p.toFixed(3); }
+        function pacoTooltip(label, v, padj) {
+          var h = '<span class=\"node-cmp-tooltip-l\">' + label + ': ' + v.toFixed(2) + '</span>';
+          if (!isNaN(padj)) { h += '<span class=\"node-cmp-tooltip-p\">Adjusted P-value: ' + pacoFmtP(padj) + '</span>'; }
+          return '<span class=\"node-cmp-tooltip\">' + h + '</span>';
+        }"
   
   node.comparison.base <- reactive({
     build.node.comparison.table(rv$data.list, pathway.list, ortho.list)
@@ -332,6 +401,15 @@ function(input, output, session) {
     name.col.indices <- match(name.cols, colnames(tbl)) - 1
     delta.col.index <- match("delta", colnames(tbl)) - 1
     pathways.col.index <- match("pathwaysList", colnames(tbl)) - 1
+    pval.col.indices <- match(attr(tbl, "pval.cols"), colnames(tbl)) - 1
+    padj.col.indices <- match(attr(tbl, "padj.cols"), colnames(tbl)) - 1
+    score.types <- attr(tbl, "score.type")
+    node.col.config <- setNames(lapply(seq_along(score.cols), function(i) list(
+      label = if(is.null(score.types)) "Score" else node.score.label(score.types[i]),
+      pval = if(length(pval.col.indices) >= i) pval.col.indices[i] else NA_integer_,
+      padj = if(length(padj.col.indices) >= i) padj.col.indices[i] else NA_integer_)),
+      as.character(score.col.indices))
+    node.col.config.json <- as.character(jsonlite::toJSON(node.col.config, auto_unbox = TRUE, na = "null"))
     
     display.names <- colnames(tbl)
     organisms <- sub("^nodeName\\.", "", name.cols)
@@ -343,6 +421,8 @@ function(input, output, session) {
     
     color.js <- sprintf("
       function(td, cellData, rowData, row, col) {
+        %s
+        var cfg = %s[col] || {};
         $(td).css('border', '3px solid #fff');
         $(td).css('position', 'relative');
         if (cellData === null || cellData === undefined) {
@@ -366,8 +446,9 @@ function(input, output, session) {
         }
         $(td).css('background-color', 'rgb('+r+','+g+','+b+')');
         $(td).addClass('node-cmp-score-cell');
-        td.innerHTML = '<span class=\"node-cmp-tooltip\">' + v.toFixed(2) + '</span>';
-      }", abs.max)
+        var pa = (cfg.padj === null || cfg.padj === undefined) ? NaN : parseFloat(rowData[cfg.padj]);
+        td.innerHTML = pacoTooltip(cfg.label || 'Score', v, pa);
+      }", tooltip.html.js, node.col.config.json, abs.max)
     
     node.tooltip.js <- sprintf("
       function(td, cellData, rowData, row, col) {
@@ -435,7 +516,132 @@ function(input, output, session) {
                 columnDefs = list(
                   list(targets = score.col.indices, createdCell = JS(color.js)),
                   list(targets = name.col.indices, className = "node-cmp-name-col", createdCell = JS(node.tooltip.js)),
-                  list(targets = pathways.col.index, visible = FALSE)
+                  list(targets = c(pathways.col.index, pval.col.indices, padj.col.indices), visible = FALSE)
+                )
+              ))
+  }, server = TRUE)
+  
+  excluded.note <- function(has.data, why) {
+    excluded <- names(rv$data.list)[!vapply(rv$data.list, has.data, logical(1))]
+    if(length(excluded) == 0) return(NULL)
+    tags$div(class = "panel-note",
+             icon("circle-info"), paste0(" Not shown here (", why, "): "),
+             tags$b(paste(excluded, collapse = ", ")))
+  }
+  output$nodeComparisonNotice <- renderUI(excluded.note(cond.has.nodes, "no node scores; for MITHrIL add the matching NODES file"))
+  output$networkViewNotice <- renderUI({
+    if(length(rv$data.list) > 0 && !any(vapply(rv$data.list, cond.has.nodes, logical(1)))) {
+      return(tags$div(class = "panel-note", icon("circle-info"),
+                      " No node scores loaded: the Network view needs PHENSIM, custom or MITHrIL nodes files."))
+    }
+    excluded.note(cond.has.nodes, "no node scores; for MITHrIL add the matching NODES file")
+  })
+  
+  observeEvent(rv$data.list, {
+    node.names <- get.pathway.filter.node.names(rv$data.list, pathway.list)
+    choices <- lapply(node.names, function(n) list(value = n, label = truncate.label(n)))
+    session$sendCustomMessage("pathway_node_filter_init", list(choices = choices))
+  }, ignoreNULL = FALSE)
+  
+  pathway.comparison.base <- reactive({
+    build.pathway.comparison.table(rv$data.list, pathway.list, ortho.list)
+  })
+  
+  pathway.comparison.data <- reactive({
+    tbl <- pathway.comparison.base()
+    nodes <- to.char.vec(input$pathwayComparisonNodeFilter)
+    if(is.null(nodes) || nrow(tbl) == 0) return(tbl)
+    filter.pathway.comparison.table(tbl, get.pathway.keys.for.nodes(nodes, rv$data.list, pathway.list, ortho.list))
+  })
+  
+  output$pathwayComparisonInfo <- renderUI({
+    conds <- rv$data.list[vapply(rv$data.list, cond.has.pathways, logical(1))]
+    if(length(conds) == 0) {
+      return(tags$div(class = "panel-note", icon("circle-info"),
+                      " No pathway scores loaded: this panel needs PHENSIM files or MITHrIL pathways files (custom files only contain node scores)."))
+    }
+    types <- vapply(conds, function(d) as.character(d$type), character(1))
+    warn <- if(length(unique(types)) > 1) {
+      tags$div(class = "panel-note panel-note-warn", icon("triangle-exclamation"),
+               " Scores from different tools are on different scales: colors are scaled separately for each tool and Delta is not directly comparable.")
+    }
+    tagList(
+      warn,
+      excluded.note(cond.has.pathways, "no pathway scores; for MITHrIL add the matching PATHWAYS file")
+    )
+  })
+  
+  output$pathwayComparisonTable <- DT::renderDT({
+    tbl <- pathway.comparison.data()
+    if(nrow(tbl) == 0) {
+      return(datatable(data.frame(Message = "No pathways to show (no pathway scores loaded, or no pathway contains the selected nodes)"), options = list(dom = "t"), rownames = FALSE))
+    }
+    
+    score.cols <- attr(tbl, "score.cols")
+    padj.cols <- attr(tbl, "padj.cols")
+    abs.max <- compute.pathway.abs.max(tbl)
+    score.col.indices <- match(score.cols, colnames(tbl)) - 1
+    padj.col.indices <- match(padj.cols, colnames(tbl)) - 1
+    pval.col.indices <- match(attr(tbl, "pval.cols"), colnames(tbl)) - 1
+    delta.col.index <- match("delta", colnames(tbl)) - 1
+    key.col.index <- match("pathwayKey", colnames(tbl)) - 1
+    
+    display.names <- colnames(tbl)
+    display.names[match("pathway", colnames(tbl))] <- "Pathway"
+    display.names[delta.col.index + 1] <- "Delta"
+    
+    display.tbl <- tbl
+    display.tbl[,c(score.cols,"delta")] <- lapply(display.tbl[,c(score.cols,"delta"),drop=FALSE], function(x) round(x,2))
+    
+    col.config <- setNames(lapply(seq_along(score.cols), function(i) list(max = unname(abs.max[score.cols[i]]), padj = padj.col.indices[i], pval = pval.col.indices[i],
+                                                                          label = pathway.score.label(attr(tbl, "score.type")[i]))),
+                           as.character(score.col.indices))
+    col.config.json <- as.character(jsonlite::toJSON(col.config, auto_unbox = TRUE))
+    
+    color.js <- sprintf("
+      function(td, cellData, rowData, row, col) {
+        %s
+        var cfg = %s[col];
+        $(td).css('border', '3px solid #fff');
+        $(td).css('position', 'relative');
+        if (cellData === null || cellData === undefined || isNaN(parseFloat(cellData))) {
+          $(td).css('background-color', '#fff');
+          td.innerHTML = '<span style=\"color:#aaa; font-style:italic; font-size:12px;\">Not present</span>';
+          return;
+        }
+        var v = parseFloat(cellData);
+        var ABS_MAX = cfg.max;
+        var sign = v < 0 ? -1 : (v > 0 ? 1 : 0);
+        var transformed = sign * Math.sqrt(Math.abs(v));
+        var transformedMax = Math.sqrt(ABS_MAX);
+        var t = Math.max(0, Math.min(1, (transformed + transformedMax) / (2*transformedMax)));
+        var r,g,b;
+        if (t <= 0.5) {
+          var k = t / 0.5;
+          r = Math.round(k*190); g = Math.round(k*190); b = Math.round(255 + k*(190-255));
+        } else {
+          var k = (t-0.5) / 0.5;
+          r = Math.round(190 + k*(255-190)); g = Math.round(190 - k*190); b = Math.round(190 - k*190);
+        }
+        $(td).css('background-color', 'rgb('+r+','+g+','+b+')');
+        $(td).addClass('node-cmp-score-cell');
+        var pa = parseFloat(rowData[cfg.padj]);
+        td.innerHTML = pacoTooltip(cfg.label, v, pa);
+      }", tooltip.html.js, col.config.json)
+    
+    datatable(display.tbl,
+              colnames = display.names,
+              rownames = FALSE,
+              filter = "none",
+              selection = "none",
+              options = list(
+                pageLength = 20,
+                lengthMenu = list(c(20,50,100), c("20","50","100")),
+                order = list(list(delta.col.index, "desc")),
+                columnDefs = list(
+                  list(targets = score.col.indices, createdCell = JS(color.js)),
+                  list(targets = match("pathway", colnames(tbl)) - 1, className = "node-cmp-name-col"),
+                  list(targets = c(pval.col.indices, padj.col.indices, key.col.index), visible = FALSE)
                 )
               ))
   }, server = TRUE)

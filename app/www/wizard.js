@@ -503,6 +503,24 @@
       render();
     });
 
+    var prepareTimer = null;
+    function sendPrepare() {
+      if (prepareTimer) { clearTimeout(prepareTimer); prepareTimer = null; }
+      Shiny.setInputValue("wizardPrepare", Date.now(), { priority: "event" });
+    }
+    Shiny.addCustomMessageHandler("schedule_wizard_prepare", function (msg) {
+      if (prepareTimer) clearTimeout(prepareTimer);
+      prepareTimer = setTimeout(sendPrepare, 8000);
+    });
+    if (window.jQuery) {
+      window.jQuery(document).on("shiny:value", function (e) {
+        if (e.name === "nodeComparisonTable" && prepareTimer) setTimeout(function () { if (prepareTimer) sendPrepare(); }, 300);
+      });
+      window.jQuery(document).on("shown.bs.tab", "a[data-toggle='tab']", function () {
+        if (prepareTimer) sendPrepare();
+      });
+    }
+
     render();
   });
 })();
